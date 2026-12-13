@@ -9,6 +9,8 @@ user-invocable: true
 
 Prepare a release branch and matching milestone using
 [New-Release.ps1](scripts/New-Release.ps1).
+The script reuses a single matching open milestone or creates one if none
+exists. Closed or duplicate matching milestones must be resolved first.
 
 ## Inputs
 

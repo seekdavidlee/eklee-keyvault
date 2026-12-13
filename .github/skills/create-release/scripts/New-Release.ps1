@@ -9,16 +9,16 @@
     Accepts either a stable semantic version or a semantic-version increment
     (major, minor, or patch). Increment requests are calculated from the highest
     existing release branch. The script completes its read-only Git and GitHub
-    preflight checks before creating a milestone, a local release/<version>
-    branch at main, and the remote branch on origin. After a successful live
+    preflight checks before creating or reusing an open milestone, a local
+    release/<version> branch at main, and the remote branch on origin. After a successful live
     run, the script checks out the new release branch. Release publication is
     owned by the branch workflow.
 
     The preflight requires local main to be reachable from origin/main, a clean
     working tree unless -Force is supplied, and a local main checkout whenever
     -Force is used. It also requires no matching local or remote release branch,
-    no matching GitHub milestone, and an authenticated GitHub CLI account with
-    repository write access. A live run creates the milestone and release
+    at most one matching open GitHub milestone, and an authenticated GitHub CLI
+    account with repository write access. A live run creates a missing milestone and the release
     branch, pushes the branch, and checks out the new release branch. It does
     not create tags or clean up state after a later mutation fails.
 
@@ -370,7 +370,9 @@ function Add-WorkingTreeChangesToReleaseBranch {
             '-p',
             $parentCommit,
             '-m',
-            "Include local changes in $ReleaseBranch"
+            "Include local changes in $ReleaseBranch",
+            '-m',
+            'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>'
         )).Output -join '').Trim()
         if ([string]::IsNullOrWhiteSpace($commit)) {
             throw 'Git did not produce a commit for the local changes.'
@@ -522,9 +524,9 @@ function Invoke-ReleasePreparation {
         Assert-GitHubRepositoryWriteAccess -Repository $repository
 
         $matchingMilestones = @(Get-GitHubMilestones -Repository $repository | Where-Object { $_.title -ceq $releaseVersion })
-        if ($matchingMilestones.Count -gt 0) {
+        if ($matchingMilestones.Count -gt 1 -or ($matchingMilestones.Count -eq 1 -and $matchingMilestones[0].state -cne 'open')) {
             $milestoneStates = ($matchingMilestones | ForEach-Object { $_.state }) -join ', '
-            throw "GitHub milestone '$releaseVersion' already exists ($milestoneStates). Resolve the existing milestone before preparing this release. No release branch was created or pushed."
+            throw "Expected at most one open GitHub milestone '$releaseVersion'; found $($matchingMilestones.Count) ($milestoneStates). Resolve the milestones before preparing this release. No release branch was created or pushed."
         }
 
         $milestoneCreated = $false
