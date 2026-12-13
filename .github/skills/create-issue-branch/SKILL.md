@@ -112,6 +112,9 @@ handoff. A `Preview` is not implementation-ready.
 ## Outputs
 
 - `Resolved`: proposal ready for prerequisite checks and creation.
+- `ExistingBranchFound`: `Branches` lists matching local or `origin` branches.
+  Follow the verified resume workflow instead of creating a duplicate. Ask
+  which branch to resume if ambiguous; report a blocker if evidence is missing.
 - `BaseSelectionRequired`: ask the user to select from `Candidates`, then rerun
 	with `Base`; no release creation or fallback is authorized.
 - `Preview`: `Create -WhatIf` made no branch change.

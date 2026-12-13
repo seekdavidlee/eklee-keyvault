@@ -70,8 +70,13 @@ function git {
         }
         'for-each-ref' {
             if ($args -contains '--format=%(upstream)') { return '' }
-            if ($args -contains '--format=%(refname)') { return ($SkillTestState.ExistingBranches -join "`n") }
+            if ($args -contains 'refs/heads/') { return ($SkillTestState.LocalBranches -join "`n") }
             return ($SkillTestState.Releases -join "`n")
+        }
+        'ls-remote' {
+            return (@($SkillTestState.OriginBranches | ForEach-Object {
+                "$($SkillTestState.Head)`trefs/heads/$_"
+            }) -join "`n")
         }
         'check-ref-format' { }
         'merge-base' {
@@ -292,7 +297,8 @@ if ($MyInvocation.InvocationName -ne '.') {
         GhWrites = 0; GitWrites = 0; Pending = $false; AcceptRequest = $true; Reviews = @(); SourcePrs = @()
         AuthFailure = $false; ApiFailure = $false; FetchFailure = $false; NativeFailure = $false
         IssueUrl = 'https://github.com/owner/repo/issues/60'; Passed = 2; Skipped = 0; Alerts = @()
-        Modes = @{}; PrTitle = 'Example'; PrBody = 'fixture'; ExistingBranches = @(); SwitchArguments = @()
+        Modes = @{}; PrTitle = 'Example'; PrBody = 'fixture'; SwitchArguments = @()
+        LocalBranches = @(); OriginBranches = @()
         IsAncestor = $true; IssueTitle = 'Example'
         CommitMessage = "feat: implement issue`n`nRefs #60"
         IssueMilestone = @{ title = '1.2.0' }
@@ -363,6 +369,16 @@ if ($MyInvocation.InvocationName -ne '.') {
         Assert-Equal $CreatedBranch.Status 'Created' 'approved issue branch'
         Assert-Equal $CreatedBranch.Context.Head $SkillTestState.BaseSha 'release tip not previous HEAD'
         Assert-Equal ($SkillTestState.SwitchArguments -join ' ') "switch --create fix/60-release-routing --no-track $($SkillTestState.BaseSha)" 'explicit untracked release start'
+        $ImplementationArguments = @{ Issue = 60; BranchHandoff = $CreatedBranch; RepoRoot = $Fixture }
+        $Implementation = & $ContextScript @ImplementationArguments
+        Assert-Equal $Implementation.Status 'Ready' 'created branch is implementation-ready'
+        Assert-Equal $Implementation.BaseSha $CreatedBranch.BaseSha 'implementation carries original release SHA'
+        $SkillTestState.Head = ('d' * 40)
+        Assert-Throws { & $ContextScript @ImplementationArguments } '*does not match*HEAD*'
+        $SkillTestState.Head = $SkillTestState.BaseSha
+        $CreatedBranch.Milestone.Status = 'Preview'
+        Assert-Throws { & $ContextScript @ImplementationArguments } '*handoff is incomplete*'
+        $CreatedBranch.Milestone.Status = 'AlreadyAssigned'
         $ResumeArguments = @{ Issue = 60; Type = 'fix'; Action = 'Resume'; CreationEvidence = $CreatedBranch; RepoRoot = $Fixture }
         Assert-Equal (& $BranchScript @ResumeArguments).Status 'Resumed' 'recorded branch resume'
         $OriginalSlug = $CreatedBranch.Slug
@@ -403,11 +419,15 @@ if ($MyInvocation.InvocationName -ne '.') {
         $SkillTestState.Worktree = '?? unrelated.txt'
         Assert-Throws { & $BranchScript @BranchArguments -Confirm:$false } '*clean worktree*'
         $SkillTestState.Worktree = ''
-        foreach ($Ref in @('refs/heads/fix/60-release-routing', 'refs/remotes/origin/fix/60-release-routing')) {
-            $SkillTestState.ExistingBranches = @($Ref)
-            Assert-Throws { & $BranchScript @BranchArguments -Confirm:$false } '*already exists*'
-        }
-        $SkillTestState.ExistingBranches = @()
+        $SkillTestState.LocalBranches = @('feature/60-local', 'fix/600-other')
+        $SkillTestState.OriginBranches = @('feature/60-local', 'doc/60-remote', 'feature/601-other')
+        $Existing = & $BranchScript -Issue 60 -Type fix -RepoRoot $Fixture
+        Assert-Equal $Existing.Status 'ExistingBranchFound' 'resolve detects the issue under other types and slugs'
+        Assert-Equal ($Existing.Branches -join ',') 'doc/60-remote,feature/60-local' 'exact issue matches across local and origin'
+        $SkillTestState.LocalBranches = @()
+        Assert-Equal (& $BranchScript @BranchArguments -Confirm:$false).Status 'ExistingBranchFound' 'create rechecks for remote duplicates'
+        $SkillTestState.OriginBranches = @()
+        Assert-Equal $SkillTestState.GhWrites 0 'existing branches never trigger milestone writes'
         Assert-Equal $SkillTestState.GitWrites 1 'failed branch guards do not switch'
         Assert-Throws { & $BranchScript -Issue 60 -Type fix -Base main -RepoRoot $Fixture } '*must start from a release/*'
         $SkillTestState.Releases = @()
@@ -473,7 +493,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             return [pscustomobject]@{ Status = 'Passed'; Scope = $Scope; Assertions = $script:Assertions }
         }
 
-        Assert-Equal (& $ContextScript -Issue 60 -RepoRoot $Fixture).Status 'Ready' 'feature preflight'
+        Assert-Equal (& $ContextScript -Issue 60 -RepoRoot $Fixture).Status 'BranchHandoffRequired' 'branch name alone is not implementation-ready'
         $SkillTestState.Branch = 'main'
         Assert-Equal (& $ContextScript -Issue 60 -RepoRoot $Fixture).Status 'FeatureBranchRequired' 'protected branch'
         Assert-Throws { & $ContextScript -Issue 60 -FeatureBranch feature/60 -RepoRoot $Fixture } '*parameter name*FeatureBranch*'

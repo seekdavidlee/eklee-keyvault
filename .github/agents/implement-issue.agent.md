@@ -53,7 +53,8 @@ and cleanup. Do not infer filesystem isolation from separate agent contexts.
    `AlreadyAssigned` or `Assigned` before step 2 and carry that evidence forward.
    Missing or closed release milestones and unverified assignments block step 2.
 2. Use [implement-issue](../skills/implement-issue/SKILL.md) on that verified
-   branch. Carry repository, issue, source, release base, starting SHA, changed
+   branch, passing the result from step 1 as `BranchHandoff`. Carry repository,
+   issue, source, release base, starting SHA, changed
    files, and checks forward; do not create a branch from the previous HEAD.
    Apply the implementation coordination rules above without weakening the
    skill's acceptance criteria or validation requirements.
