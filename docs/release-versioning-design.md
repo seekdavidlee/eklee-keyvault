@@ -115,10 +115,11 @@ The canonical source of a release version is an annotated Git tag:
 `MAJOR.MINOR.PATCH`. Examples include `1.0.0`, `1.2.0`, and `1.2.3`.
 
 The Git tag, GitHub Release title, and container tag use the same bare semantic
-version. The UI manifest and API project do not determine the release version. The
-workflow
-derives the version from the tag and injects it into the container labels and .NET
-publish operation.
+version. Release preparation also commits the selected version to the UI
+`package.json` and `package-lock.json` on the version-specific release branch.
+Those files reflect the selected version but do not determine the published
+release version. The workflow derives the version from the tag and injects it
+into the container labels and .NET publish operation.
 
 Only stable versions are initially accepted. The release workflow must reject tags
 that do not match this regular expression:
@@ -132,16 +133,18 @@ prevents releases from unreviewed branches even if a user can create a tag.
 
 ### Release milestone
 
-Each release must have one open GitHub milestone whose title exactly matches the
+Each release must have one GitHub milestone whose title exactly matches the
 bare semantic version, such as `1.4.2`. The milestone is a release-planning and
 issue-tracking record; it does not define the canonical version, trigger the
 release workflow, or replace the immutable Git tag.
 
 The release-preparation command verifies that the authenticated `gh` account has
-repository write access, rejects duplicate or closed matching milestones, and
-creates a missing milestone before it creates or pushes the tag. A milestone that
-remains after a failed local tag creation or push requires manual resolution; the
-command must not delete it automatically.
+repository write access, rejects duplicate matching milestones, and creates a
+missing milestone before creating the release branch. Reusing an existing open
+or closed milestone requires explicit approval; its state and issue associations
+remain unchanged. The command commits the UI package and lockfile version before
+pushing the branch. A milestone or branch left after a failure requires manual
+resolution; the command must not delete it automatically.
 
 ### Semantic Versioning rules
 

@@ -5,33 +5,28 @@ argument-hint: "<version|major|minor|patch>"
 user-invocable: true
 ---
 
-## Goal
-
-Prepare a release branch and matching milestone using
-[New-Release.ps1](scripts/New-Release.ps1).
-The script reuses a single matching open milestone or creates one if none
-exists. Closed or duplicate matching milestones must be resolved first.
-
 ## Inputs
 
 * `Version`: bare `MAJOR.MINOR.PATCH`, `major`, `minor`, or `patch`.
 * `RepoRoot`: optional checkout path.
-* `Force`: explicit opt-in to include all current uncommitted changes in an
-  automatic release commit. Confirm that scope with the user before using it.
+* `Force`: confirm with the user before including all uncommitted changes.
+* `ReuseMilestone`: confirm the matching milestone's name, state, and URL
+  with the user before reuse, including when it is closed.
 
-## Invocation And Approval
+## Invocation
 
-Run from the repository root. Preview first, including `-Force` only when
-approved:
+Run [New-Release.ps1](scripts/New-Release.ps1) from the repository root.
+Preview first and show its output. If it reports a matching milestone, request
+approval; if approved, add `$Arguments.ReuseMilestone = $true` and rerun the
+preview.
 
 ```powershell
 $Arguments = @{ Version = 'minor' }
 $Preview = & ./.github/skills/create-release/scripts/New-Release.ps1 @Arguments -WhatIf
+$Preview
 ```
 
-Show the resolved version, branch, milestone, target commit, and planned
-mutations. An explicit request to create the release authorizes the live run
-without an additional approval round:
+An explicit release request authorizes the live run after preview:
 
 ```powershell
 $Arguments.Version = $Preview.Version
@@ -40,8 +35,6 @@ $Result = & ./.github/skills/create-release/scripts/New-Release.ps1 @Arguments -
 
 ## Outputs
 
-Report the structured result, including mutation and local-change states.
-Success leaves the checkout on the pushed release branch; this does not
-publish a GitHub Release. On error, report the message and partial state;
-do not automatically retry after mutations. Use the script's `Get-Help`
-for implementation details instead of reproducing its checks here.
+Report the structured result. This does not publish a GitHub Release. On error,
+report the message and partial state; do not automatically retry after mutations.
+Use `Get-Help` on the script for implementation details.

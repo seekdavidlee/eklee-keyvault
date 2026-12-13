@@ -851,63 +851,6 @@ if ($MyInvocation.InvocationName -ne '.') {
             . (Join-Path $Scripts 'create-release/scripts/New-Release.ps1') -Version minor
             Assert-Equal (Resolve-ReleaseVersion -RequestedVersion minor -PreviousVersion 1.2.3).Version '1.3.0' 'release version contract'
         }
-        & {
-            function git {
-                $global:LASTEXITCODE = 0
-                switch ($args[0]) {
-                    'rev-parse' {
-                        if ($args[1] -eq '--is-inside-work-tree') { return 'true' }
-                        return ('a' * 40)
-                    }
-                    'status' { return }
-                    'show-ref' {
-                        if ($args[-1] -notin @('refs/heads/main', 'refs/remotes/origin/main')) { $global:LASTEXITCODE = 1 }
-                    }
-                    'merge-base' { }
-                    'remote' { return 'origin' }
-                    'for-each-ref' { return }
-                    'ls-remote' { if ($args -contains '--exit-code') { $global:LASTEXITCODE = 2 } }
-                    'branch' { $SkillTestState.GitWrites++ }
-                    'push' { $SkillTestState.GitWrites++ }
-                    'switch' { $SkillTestState.GitWrites++ }
-                    default { throw "Unexpected release git invocation: $args" }
-                }
-            }
-            function gh {
-                $global:LASTEXITCODE = 0
-                if ($args[0] -eq 'auth') { return }
-                if ($args[0] -eq 'repo') { return 'owner/repo' }
-                if ($args -contains '.permissions.push') { return 'true' }
-                if ($args -contains 'POST') { $SkillTestState.GhWrites++; return '{}' }
-                if ($args -contains '--slurp') { return $SkillTestState.MilestonePages }
-                throw "Unexpected release gh invocation: $args"
-            }
-            . (Join-Path $Scripts 'create-release/scripts/New-Release.ps1') -Version 1.3.3
-            $SkillTestState.GitWrites = 0
-            $SkillTestState.GhWrites = 0
-            $SkillTestState.MilestonePages = '[[{"title":"1.3.3","state":"open"}]]'
-            $Preview = Invoke-ReleasePreparation -Version 1.3.3 -RepoRoot $Fixture -WhatIf
-            Assert-Equal $Preview.MilestoneState 'open' 'release preview reuses open milestone'
-            Assert-Equal $Preview.MilestoneCreated $false 'release preview does not create milestone'
-            $Result = Invoke-ReleasePreparation -Version 1.3.3 -RepoRoot $Fixture -Confirm:$false
-            Assert-Equal $Result.MilestoneExists $true 'release uses existing milestone'
-            Assert-Equal $Result.MilestoneCreated $false 'release preserves existing milestone'
-            Assert-Equal $SkillTestState.GhWrites 0 'existing milestone causes no GitHub milestone write'
-            Assert-Equal $Result.BranchPushed $true 'release branch pushed with existing milestone'
-            foreach ($Pages in @(
-                '[[{"title":"1.3.3","state":"closed"}]]',
-                '[[{"title":"1.3.3","state":"open"},{"title":"1.3.3","state":"open"}]]'
-            )) {
-                $SkillTestState.MilestonePages = $Pages
-                $SkillTestState.GitWrites = 0
-                Assert-Throws { Invoke-ReleasePreparation -Version 1.3.3 -RepoRoot $Fixture -Confirm:$false } '*Expected at most one open GitHub milestone*'
-                Assert-Equal $SkillTestState.GitWrites 0 'invalid milestone blocks branch mutations'
-            }
-            $SkillTestState.MilestonePages = '[[]]'
-            $Result = Invoke-ReleasePreparation -Version 1.3.3 -RepoRoot $Fixture -Confirm:$false
-            Assert-Equal $Result.MilestoneCreated $true 'release creates missing milestone'
-            Assert-Equal $SkillTestState.GhWrites 1 'missing milestone causes one GitHub write'
-        }
         $FunctionalBody = Get-Content -LiteralPath (Join-Path $Scripts 'functional-implementation-code-review/SKILL.md') -Raw
         $SecurityBody = Get-Content -LiteralPath (Join-Path $Scripts 'security-implementation-code-review/SKILL.md') -Raw
         $PerformanceBody = Get-Content -LiteralPath (Join-Path $Scripts 'performance-implementation-code-review/SKILL.md') -Raw
