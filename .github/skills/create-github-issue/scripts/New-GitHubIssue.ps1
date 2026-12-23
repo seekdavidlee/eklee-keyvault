@@ -12,8 +12,8 @@
 .PARAMETER Title
     Descriptive title for the new issue.
 
-    .PARAMETER IssueType
-        The repository label to apply: feature, enhancement, bug, or documentation.
+.PARAMETER IssueType
+    The repository label to apply: feature, enhancement, bug, or documentation.
 
 .PARAMETER RequirementsFile
     Path to a non-empty Markdown file containing the detailed issue body.

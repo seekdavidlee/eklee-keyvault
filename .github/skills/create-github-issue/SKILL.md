@@ -5,11 +5,6 @@ argument-hint: "<enhancement|bug|documentation> <title and detailed requirements
 user-invocable: true
 ---
 
-## Goal
-
-Create one implementation-ready issue using
-[New-GitHubIssue.ps1](scripts/New-GitHubIssue.ps1).
-
 ## Inputs
 
 * `Title`: action-oriented issue title.
@@ -24,7 +19,7 @@ explicit. Exclude secrets and request sanitized replacements.
 
 ## Invocation
 
-Run from the repository root:
+Run [New-GitHubIssue.ps1](scripts/New-GitHubIssue.ps1) from the repository root:
 
 ```powershell
 $Arguments = @{
@@ -39,8 +34,7 @@ $Preview = & ./.github/skills/create-github-issue/scripts/New-GitHubIssue.ps1 @A
 
 * `Preview`: show the resolved repository, type, and proposed body.
 * `Created`: report `IssueUrl`, repository, and type label.
-* Error: report the cause and stop; do not create missing metadata or substitute
-  different inputs.
+* Error: report the cause and stop.
 
 Only after explicit approval following a successful preview, rerun the same
 arguments with the returned repository, without `-WhatIf`:

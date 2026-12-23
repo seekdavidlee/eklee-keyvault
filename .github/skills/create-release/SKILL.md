@@ -31,6 +31,6 @@ $Result = & ./.github/skills/create-release/scripts/New-Release.ps1 @Arguments -
 
 ## Outputs
 
-Report the structured result. This does not publish a GitHub Release. On error,
-report the message and partial state; do not automatically retry after mutations.
+Report the resolved version, release branch, and resulting mutation states.
+On error, report the message and partial state; do not automatically retry.
 Use `Get-Help` on the script for implementation details.
