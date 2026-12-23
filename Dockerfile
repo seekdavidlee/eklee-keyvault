@@ -31,22 +31,24 @@ RUN VITE_APP_VERSION="${RELEASE_VERSION:-${SOURCE_REVISION_ID:+sha-$SOURCE_REVIS
 # ---------------------------------------------------------------------------
 # Stage 2: Build the ASP.NET backend
 # ---------------------------------------------------------------------------
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS backend-build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405 AS backend-build
 WORKDIR /src
 
+COPY Directory.Packages.props global.json ./
 COPY Eklee.KeyVault.Api/Eklee.KeyVault.Api.csproj Eklee.KeyVault.Api/
-RUN dotnet restore Eklee.KeyVault.Api/Eklee.KeyVault.Api.csproj
+RUN dotnet restore Eklee.KeyVault.Api/Eklee.KeyVault.Api.csproj -p:Configuration=Release
 
 COPY Eklee.KeyVault.Api/ Eklee.KeyVault.Api/
 WORKDIR /src/Eklee.KeyVault.Api
 ARG RELEASE_VERSION
 ARG SOURCE_REVISION_ID
+# Versioned publish restores again so the dependency manifest uses the release version.
 RUN if [ -n "$RELEASE_VERSION" ] && [ -n "$SOURCE_REVISION_ID" ]; then \
 			dotnet publish -c Release -o /app/publish \
 				-p:Version="$RELEASE_VERSION" \
 				-p:SourceRevisionId="$SOURCE_REVISION_ID"; \
 		else \
-			dotnet publish -c Release -o /app/publish; \
+			dotnet publish -c Release --no-restore -o /app/publish; \
 		fi
 
 # ---------------------------------------------------------------------------
