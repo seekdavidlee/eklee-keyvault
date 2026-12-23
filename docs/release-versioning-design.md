@@ -131,20 +131,17 @@ that do not match this regular expression:
 The workflow must also verify that the tagged commit is reachable from `main`. This
 prevents releases from unreviewed branches even if a user can create a tag.
 
-### Release milestone
+### Release preparation
 
-Each release must have one GitHub milestone whose title exactly matches the
-bare semantic version, such as `1.4.2`. The milestone is a release-planning and
-issue-tracking record; it does not define the canonical version, trigger the
-release workflow, or replace the immutable Git tag.
+Use `release/<version>` to group development work. For example, target
+`release/1.4.2` with issue pull requests for that version. The Git tag and
+GitHub Release identify the published version.
 
 The release-preparation command verifies that the authenticated `gh` account has
-repository write access, rejects duplicate matching milestones, and creates a
-missing milestone before creating the release branch. Reusing an existing open
-or closed milestone requires explicit approval; its state and issue associations
-remain unchanged. The command commits the UI package and lockfile version before
-pushing the branch. A milestone or branch left after a failure requires manual
-resolution; the command must not delete it automatically.
+repository write access and rejects an existing local or remote release branch.
+It commits the UI package and lockfile version before pushing the branch.
+A branch left after a failure requires manual resolution; the command must not
+delete it automatically.
 
 ### Semantic Versioning rules
 
@@ -671,14 +668,13 @@ version.
    checks pass.
 2. Review changes since the prior tag and select the next version using the Semantic
    Versioning policy.
-3. Confirm that one open GitHub milestone has the selected bare version as its title.
-4. Create a signed, annotated tag named `MAJOR.MINOR.PATCH` on the chosen commit.
-5. Push the tag to GitHub.
-6. Approve the protected `release` environment when the workflow summary shows the
+3. Create a signed, annotated tag named `MAJOR.MINOR.PATCH` on the chosen commit.
+4. Push the tag to GitHub.
+5. Approve the protected `release` environment when the workflow summary shows the
    expected version, commit, and image name.
-7. Verify the published GitHub Release, GHCR tags, digest, notes, assets, and
+6. Verify the published GitHub Release, GHCR tags, digest, notes, assets, and
    attestation.
-8. Announce or deploy the immutable version or digest as needed.
+7. Announce or deploy the immutable version or digest as needed.
 
 The release must be created by the workflow, not manually through the GitHub UI. A
 manual release can create a tag and race with the automation or omit required assets.

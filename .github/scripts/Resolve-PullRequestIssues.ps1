@@ -13,7 +13,7 @@
 .PARAMETER FromClosingLinks
     Select only GitHub's paginated closingIssuesReferences for this merged PR.
     Its verified default- or release-branch merge authorizes these explicit closures. Plain issue/PR
-    mentions, branch names, and milestones are not completion declarations.
+    mentions and branch names are not completion declarations.
 .PARAMETER Issues
     Explicit issue numbers for manual recovery; requires CompletionVerified to close.
 .PARAMETER Action
