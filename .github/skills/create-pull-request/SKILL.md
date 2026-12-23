@@ -68,11 +68,12 @@ Confirm the returned repository, source/base, and routing reason with the user.
 `BaseSelectionRequired` requires a user-selected `Base`; it is not permission
 to invent a fallback. Resolve routing before local review.
 
-Draft a body from the reviewed snapshot and commit history: issue linkage,
-changes, actual validation, and limitations, without secrets or local tracking
-artifacts. Preview title/body for approval. Obtain separate commit approval
-and named-branch ordinary-push approval, following repository conventions and
-staging only reviewed task files. No force-push or implicit publication.
+Use [commit-and-push](../commit-and-push/SKILL.md) with the reviewed working
+files and verified issue number to preview, commit, and push local issue or
+release work. Commit and named-branch push each require their own approval.
+Afterward, draft a body from the reviewed snapshot and commit history: issue
+linkage, changes, actual validation, and limitations, without secrets or local
+tracking artifacts. Preview title/body for approval.
 
 After the reviewed content is published:
 
