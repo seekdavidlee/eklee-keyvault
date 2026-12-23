@@ -244,7 +244,8 @@ production resources.
 ## Prerequisites
 
 - [Node.js](https://nodejs.org/) 22.22.2 or later on the Node 22 line (matching CI and the lockfile's engine requirements)
-- [.NET SDK](https://dotnet.microsoft.com/download) 10, matching the API's `net10.0` target
+- Stable [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+  matching [global.json](global.json)
 - [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) (logged in with `az login`)
 - [PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell) 7.4 or later for the deployment scripts
 - [Azure Developer CLI](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd) for [Setup.ps1](Setup.ps1) and [Setup-Maintainer.ps1](Deployment/Setup-Maintainer.ps1)
@@ -252,6 +253,35 @@ production resources.
 - [Git](https://git-scm.com/) for cloning the repository and resolving its `origin` during scripted setup
 
 ## Local Development
+
+### .NET Build Configuration
+
+Manage NuGet versions for the API and test projects in
+[Directory.Packages.props](Directory.Packages.props). To update a dependency,
+edit its `PackageVersion` there; keep `PackageReference` entries and any asset
+metadata in the projects that use the dependency.
+
+[global.json](global.json) sets the minimum stable SDK patch in its feature
+band. The CLI can pick a newer patch in that band, but not a preview or a
+different band. CI installs the declared SDK. When updating it, verify the
+stable SDK download and update the `backend-build` SDK image tag in the
+[Dockerfile](Dockerfile) to match.
+
+Validate build changes from the repository root:
+
+```sh
+dotnet --version
+dotnet restore Eklee.KeyVault.sln
+dotnet build Eklee.KeyVault.sln --no-restore --configuration Release
+dotnet test Eklee.KeyVault.sln --no-restore --no-build --configuration Release
+docker build --target runtime -t eklee-keyvault .
+```
+
+For a container smoke test, run the image with non-production Azure
+configuration supplied at runtime. The container identity needs access to a
+test Key Vault and the configured Storage blob container for startup migration.
+Once it starts, request `/healthz`. Keep credentials and environment files
+out of source control.
 
 ### App Registration Setup
 

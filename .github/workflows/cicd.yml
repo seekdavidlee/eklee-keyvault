@@ -9,6 +9,8 @@ on:
       - 'Eklee.KeyVault.Api.Tests/**'
       - 'Eklee.KeyVault.UI/**'
       - 'Eklee.KeyVault.sln'
+      - 'Directory.Packages.props'
+      - 'global.json'
       - 'Dockerfile'
       - '.dockerignore'
       - 'docker-entrypoint.sh'
@@ -73,8 +75,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
-          dotnet-quality: 'preview'
+          global-json-file: global.json
 
       - name: Restore dependencies
         run: dotnet restore Eklee.KeyVault.sln
