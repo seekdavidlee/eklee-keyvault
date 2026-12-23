@@ -12,7 +12,10 @@ $RepositoryUrl = 'https://github.com/owner/keyvault'
 $State = @{ IssueLookups = 0; Pushes = 0; WrongRemote = $false; RewriteMessage = $false }
 
 function git {
-    if ($args[0] -eq 'remote' -and $args[1] -eq 'get-url') {
+    if ($args[0] -eq 'interpret-trailers') {
+        $input | & $GitExe @args
+    }
+    elseif ($args[0] -eq 'remote' -and $args[1] -eq 'get-url') {
         & $GitExe @args
     }
     elseif ($args -contains 'push' -and $args -contains $RepositoryUrl) {
@@ -100,6 +103,18 @@ try {
             (Invoke-SkillCommand git @('rev-parse', 'HEAD')) -eq $PreviewHead) 'Preview wrote to Git.'
         Assert-Rejected { & $Workflow @Task -Action Preview -IssueNumber 81 } '*does not match source branch issue*'
         Assert-Rejected { & $Workflow @Task -Action Commit -ApprovedFingerprint $Preview.Fingerprint } '*requires separate approval*'
+
+        $OriginalMessage = $Task.Message
+        $SignOff = 'Signed-off-by: Workflow Test <workflow@example.test>'
+        $OtherAuthor = 'Co-authored-by: Another Author <author@example.test>'
+        $CopilotAuthor = 'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>'
+        foreach ($Existing in @("$SignOff`n$OtherAuthor", "$SignOff`n$OtherAuthor`n$CopilotAuthor")) {
+            $Task.Message = "$OriginalMessage`n`n$Existing"
+            $TrailerPreview = & $Workflow @Task -Action Preview
+            $Parsed = @($TrailerPreview.Message | & $GitExe interpret-trailers --parse --no-divider)
+            Assert-Test (($Parsed -join "`n") -ceq "$SignOff`n$OtherAuthor`n$CopilotAuthor") 'Git must recognize the final trailer block without duplicating Copilot attribution.'
+        }
+        $Task.Message = $OriginalMessage
 
         $Approval = @{ Action = 'Commit'; ApprovedFingerprint = $Preview.Fingerprint; CommitAuthorized = $true; Confirm = $false }
         $Task.Message += "`n`nRefs #81"
