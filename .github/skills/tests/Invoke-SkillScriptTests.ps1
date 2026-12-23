@@ -887,13 +887,18 @@ if ($MyInvocation.InvocationName -ne '.') {
                 if ($args[0] -eq 'api') {
                     if ($args[-1] -like '*artifacts*') {
                         $Artifacts = @()
-                        if ($HostedState.Artifact) { $Artifacts = @(@{ name = 'hosted-playwright-results-branch-123'; expired = $false }) }
+                        if ($HostedState.Artifact) {
+                            $Artifacts = @(
+                                @{ name = 'hosted-playwright-results-branch-123-1'; expired = $false }
+                                @{ name = 'hosted-playwright-results-branch-123-2'; expired = $false }
+                            )
+                        }
                         return ConvertTo-Json -InputObject @(@{ artifacts = $Artifacts }) -Depth 10
                     }
                     return @{
                         head_sha = $HostedState.Sha; head_branch = $HostedState.Branch; path = $HostedState.Workflow
                         event = 'push'; status = $(if ($HostedState.Running) { 'in_progress' } else { 'completed' })
-                        conclusion = $HostedState.Conclusion; html_url = 'https://github.com/owner/repo/actions/runs/123'
+                        conclusion = $HostedState.Conclusion; html_url = 'https://github.com/owner/repo/actions/runs/123'; run_attempt = 2
                     } | ConvertTo-Json
                 }
                 if ($args[0] -ne 'run') { throw "Unexpected hosted gh call: $args" }
@@ -908,6 +913,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                         return @{ jobs = @(@{ steps = @(@{ name = 'Run hosted Playwright tests'; conclusion = $HostedState.Step }) }) } | ConvertTo-Json -Depth 10
                     }
                     'download' {
+                        Assert-Equal $args[-3] 'hosted-playwright-results-branch-123-2' 'download only the current attempt report'
                         $Directory = $args[-1]
                         $EvidenceDirectories.Add($Directory)
                         if ($HostedState.Report) {

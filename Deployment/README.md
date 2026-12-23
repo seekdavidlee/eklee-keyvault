@@ -520,10 +520,11 @@ az containerapp show --name ekleekv-dev-app --resource-group eklee-keyvault-dev-
 #### Automated Merge Cleanup
 
 The `cleanup-container-app.yml` workflow runs after same-repository pull requests
-are merged into a `release/*` branch. It deletes only the matching
-`branch-<normalized-branch>-<12-char-ref-hash>` GHCR image tag. The release
-promotion workflow deletes the matching `release-<normalized-version>-<12-char-ref-hash>`
-GHCR image after it publishes the semantic release.
+are merged into a `release/*` branch. It selects the package version with the
+matching branch GHCR tag. After publishing the validated digest under its
+semantic tag, promotion selects the release candidate for cleanup. Both workflows
+skip deletion when the package version carries a protected tag, such as a
+published semantic version or a CI attempt tag.
 
 The cleanup workflows never authenticate to Azure and never delete or modify the
 permanent main, release, or branch Container Apps.

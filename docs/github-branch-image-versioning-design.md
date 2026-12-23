@@ -98,13 +98,38 @@ than a branch tag.
 3. A `release/<version>` branch is created when release stabilization begins.
 4. GitHub Actions builds the release candidate and updates `release-<version>`.
 5. Fixes merged into the release branch rebuild and overwrite that candidate tag.
-6. The release branch is merged into `main`.
-7. Release automation creates the bare version tag, such as `1.2.3`, and publishes
-   the final image tag.
-8. The merged release branch is deleted.
+6. When a same-repository `release/MAJOR.MINOR.PATCH` pull request merges into
+   `main`, CI passes the bare version and merge SHA to the Docker build. The UI
+   and API use that build's release metadata.
+7. CI deploys the pushed digest to the permanent main/dev app and runs hosted
+   Playwright. Only after the tests pass does it upload the digest record for
+   that run and attempt. The attempt's `run-<id>-<attempt>` tag keeps the manifest
+   reachable; promotion does not resolve that tag, `latest`, or the candidate.
+8. After successful CI, promotion reads that attempt's validated digest, creates
+   the Git tag and GitHub Release, and publishes the original GHCR manifest bytes
+   under the bare semantic tag. It does not rebuild the image. Cleanup then
+   removes the release candidate only if its package version is safe to delete.
 
-The release version should follow the existing `MAJOR.MINOR.PATCH` convention. A
-release tag is created once and must continue to identify the same source commit.
+CI runs on branch pushes, including documentation-only pushes, so path filters
+cannot skip a release merge. An unrelated push to `main` does not publish a
+semantic release.
+
+### Retrying promotion
+
+Rerun the failed promotion job against the original successful CI attempt when
+possible. The validated digest record is retained for 30 days. If the record is
+unavailable, rerunning only failed CI jobs can leave the new attempt without a
+record. Rerun **all** CI jobs for an unpublished release to repeat deployment and
+validation and create a new record. Promotion never falls back to another
+attempt or an image tag.
+
+An existing Git tag or GitHub Release must identify the same merge SHA; an
+existing semantic GHCR tag must also identify the exact validated digest. A retry
+with matching identities completes missing steps. If a published GitHub Release
+has lost its semantic GHCR tag, promotion stops rather than guessing its original
+digest. A rebuild may produce a
+different digest even for the same SHA. Do not republish a version to replace its
+image; use a new version instead.
 
 ## Branch cleanup automation
 
@@ -135,9 +160,17 @@ temporary Azure Container App and matching mutable GHCR image version:
 * `release-<normalized-version>-<12-char-ref-hash>` for a release branch.
 
 The workflow uses the GitHub package API with `packages: write` and matches the
-exact image tag. It does not select `latest`, commit-SHA tags, or semantic
-release tags for merge cleanup. Missing apps and image tags are treated as
-already-clean.
+exact image tag and the merged branch head SHA. Because deletion removes the
+whole package version, cleanup skips versions with any other tag. This preserves
+newer branch builds, semantic tags, and run-specific manifests. Promotion and
+cleanup serialize their package operations. As before, candidate images are
+temporary: an app still pinned to a retired candidate may need redeployment
+before it can pull a replacement replica.
+
+Restrict GHCR package write access to trusted maintainers and repository
+automation. GHCR permits authorized writers to replace tags; workflow checks and
+serialization govern this automation, not external package writers. Use the
+validated digest when you need a pin that cannot change.
 
 The cleanup action will use narrowly scoped repository write permission and will not
 delete a branch when the pull request was closed without merging.
@@ -149,10 +182,9 @@ Mutable aliases can be overwritten by design:
 * Development branch tags follow the latest successful commit on the branch.
 * `release-<version>` follows the latest successful commit on the release branch.
 
-Semantic version tags are different. A workflow rerun for the same source commit
-may be treated as idempotent, but a workflow must fail if the version already
-points to a different commit. A corrected release should use a new patch version
-instead of silently changing an existing release.
+Semantic version tags are different. A workflow rerun is idempotent only for
+the same source commit and image digest. A corrected release should use a new
+patch version instead of silently changing an existing release.
 
 This policy keeps branch testing convenient without weakening the meaning of a
 published release.

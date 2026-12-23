@@ -29,7 +29,10 @@ estimated_reading_time: 12
 
 ## Status
 
-Proposed
+This document records the proposed tag-triggered rebuild design. The implemented
+workflow instead promotes the exact image validated by `main` CI without
+rebuilding. See the [release lifecycle](github-branch-image-versioning-design.md#release-lifecycle)
+for the current flow and retry guidance.
 
 ## Decision summary
 
