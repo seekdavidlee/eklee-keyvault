@@ -162,6 +162,10 @@ function gh {
                 $SkillTestState.Pending = $SkillTestState.AcceptRequest
                 return ''
             }
+            if ($args[1] -eq 'create') {
+                $SkillTestState.PrBodyPath = $args[[array]::IndexOf($args, '--body-file') + 1]
+                $SkillTestState.PrBody = Get-Content -LiteralPath $SkillTestState.PrBodyPath -Raw
+            }
             return 'https://github.com/owner/repo/pull/61'
         }
         'api' {
@@ -523,7 +527,10 @@ if ($MyInvocation.InvocationName -ne '.') {
         Set-Content -LiteralPath (Join-Path $Fixture 'LICENSE') -Value 'fixture' -NoNewline
         $SkillTestState.Head = ('a' * 40)
         $PrArguments = @{ Action = 'Create'; Base = 'release/1.2.0'; Title = 'Example'; BodyFile = (Join-Path $Fixture 'LICENSE'); ReviewedFingerprint = $Snapshot.Fingerprint; RepoRoot = $Fixture }
-        Assert-Equal (& $PrScript @PrArguments -WhatIf).Status 'Preview' 'PR creation preview'
+        $FeaturePreview = & $PrScript @PrArguments -WhatIf
+        Assert-Equal $FeaturePreview.Status 'Preview' 'PR creation preview'
+        Assert-Equal $FeaturePreview.Body "Refs #60`n`nfixture" 'feature PR links without closing'
+        Assert-Throws { & $PrScript @PrArguments -CompletedIssues 60 -Confirm:$false } '*only supported for a release/*'
         Assert-Equal $SkillTestState.GhWrites 0 'PR preview has no write'
         $SkillTestState.CommitMessage = 'feat: no reference'
         Assert-Throws { & $PrScript @PrArguments -WhatIf } '*Commit*standalone*Refs #60*'
@@ -538,12 +545,13 @@ if ($MyInvocation.InvocationName -ne '.') {
         $SkillTestState.Published = 'old'
         Assert-Throws { & $PrScript @PrArguments -WhatIf } '*not the published source tip*'
         $SkillTestState.Published = $SkillTestState.Head
+        $SkillTestState.PrBody = $FeaturePreview.Body
         $Existing = New-TestPullRequest
         $SkillTestState.SourcePrs = @($Existing)
         Assert-Equal (& $PrScript @PrArguments -WhatIf).Status 'Reused' 'exact PR reuse'
         $SkillTestState.PrBody = 'stale description'
         Assert-Throws { & $PrScript @PrArguments -WhatIf } '*title/body differ*'
-        $SkillTestState.PrBody = 'fixture'
+        $SkillTestState.PrBody = $FeaturePreview.Body
         $SkillTestState.PrTitle = 'stale title'
         Assert-Throws { & $PrScript @PrArguments -WhatIf } '*title/body differ*'
         $SkillTestState.PrTitle = 'Example'
@@ -553,6 +561,29 @@ if ($MyInvocation.InvocationName -ne '.') {
         Assert-Equal (& $PrScript @PrArguments -WhatIf).Status 'PullRequestSelectionRequired' 'multiple PRs'
         $SkillTestState.SourcePrs = @()
         Assert-Equal (& $PrScript @PrArguments -Confirm:$false).Status 'Created' 'mocked PR creation'
+
+        $SkillTestState.Branch = 'release/1.3.0'
+        try {
+            $ReleaseSnapshot = (& $SnapshotScript -RepoRoot $Fixture).Snapshot
+            $ReleasePrArguments = $PrArguments.Clone()
+            $ReleasePrArguments.Base = 'main'
+            $ReleasePrArguments.ReviewedFingerprint = $ReleaseSnapshot.Fingerprint
+            Assert-Equal (& $PrScript @ReleasePrArguments -WhatIf).Body 'fixture' 'release PR does not infer issue completion'
+            $ReleasePreview = & $PrScript @ReleasePrArguments -CompletedIssues 79,78,79 -WhatIf
+            Assert-Equal $ReleasePreview.Body "Closes #78`nCloses #79`n`nfixture" 'release PR formats distinct completed issues'
+            $SkillTestState.ResolutionPr = New-TestPullRequest
+            $SkillTestState.ResolutionPr.head.ref = $SkillTestState.Branch
+            $SkillTestState.ResolutionPr.base.ref = 'main'
+            $ReleaseCreated = & $PrScript @ReleasePrArguments -CompletedIssues 79,78,79 -Confirm:$false
+            Assert-Equal $ReleaseCreated.Status 'Created' 'mocked release PR creation'
+            Assert-Equal $SkillTestState.PrBody $ReleasePreview.Body 'publication sends the previewed release body'
+            Assert-Equal (Test-Path -LiteralPath $SkillTestState.PrBodyPath) $false 'temporary publication body is removed'
+        }
+        finally {
+            $SkillTestState.Branch = 'feature/60'
+            $SkillTestState.ResolutionPr = $null
+            $SkillTestState.PrBody = $FeaturePreview.Body
+        }
 
         if ($Scope -ne 'CommitReference') {
         $ReviewArguments = @{ Repository = 'owner/repo'; Number = 61; Source = 'feature/60'; Base = 'release/1.2.0'; Head = $SkillTestState.Head; RepoRoot = $Fixture }
@@ -684,17 +715,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         } } } })
         Assert-Equal (& $ResolutionScript @LinkedArguments -Action Close -Confirm:$false).Status 'NoIssues' 'no closing links means no issues selected'
         Assert-Equal $SkillTestState.GhWrites $WritesAfterLinkedResolution 'no closing links produces zero writes'
-        $Workflow = Get-Content -LiteralPath (Join-Path $RepoRoot '.github/workflows/resolve-merged-pr-issues.yml') -Raw
-        Assert-Equal ($Workflow -match '(?m)^  pull-requests: read\r?$') $true 'workflow only reads pull requests'
-        Assert-Equal ($Workflow -match '(?s)pull_request_target:\s+branches: \[''release/\*''\]\s+types: \[closed\]') $true 'trusted release merge-event trigger'
-        Assert-Equal ($Workflow -match 'github.event.pull_request.merged == true') $true 'closed without merge excluded'
-        Assert-Equal ($Workflow -match 'github.event.pull_request.base.ref == github.event.repository.default_branch') $false 'release branch merges not excluded'
-        Assert-Equal ($Workflow -match 'ref: \$\{\{ github.event.repository.default_branch \}\}') $true 'checkout named trusted default branch'
-        Assert-Equal ($Workflow -match 'persist-credentials: false') $true 'checkout does not persist write credentials'
-        Assert-Equal ($Workflow -match 'group: post-merge-issue-resolution-.*github.event.pull_request.number') $true 'distinct merge events have independent queues'
-        Assert-Equal ($Workflow -match '(?s)env:.*?PR_NUMBER:.*?run:.*?\[int\]\$env:PR_NUMBER') $true 'event number passed as data not executable text'
-        Assert-Equal ($Workflow -match '-FromClosingLinks -Action Close -Confirm:\$false') $true 'workflow delegates selection and closure to script'
-        Assert-Equal $SkillTestState.GitWrites $GitWritesBeforeResolution 'automatic resolution never writes Git'
+        Assert-Equal $SkillTestState.GitWrites $GitWritesBeforeResolution 'linked issue resolution never writes Git'
         $SkillTestState.ResolutionPr = $null
 
         $Alert = @{

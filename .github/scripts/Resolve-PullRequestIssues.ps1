@@ -33,9 +33,9 @@
 .EXAMPLE
     ./Resolve-PullRequestIssues.ps1 -PullRequest 66 -Issues 59,60,64
 .NOTES
-    The merge workflow runs trusted default-branch code, never the PR head.
-    Release-to-default-branch PRs must declare their own closing links; links from
-    earlier feature PR descriptions are not inferred or followed recursively.
+    This script is for manual recovery. For normal releases, add closing
+    keywords to the release PR body and let GitHub close issues on merge into
+    the default branch. Links from earlier feature PRs are not inherited.
     Cross-repository links fail closed. An empty closing-link list performs no writes.
     External writes are not atomic. After failure, inspect issue state and comments
     before retrying. Closed issues are not reopened or commented again.

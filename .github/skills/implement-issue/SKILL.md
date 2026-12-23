@@ -95,9 +95,8 @@ affected validation and review before publication. Use [commit-and-push](../comm
 reviewed working files and verified `IssueNumber` for the separately approved
 commit and push. Then hand the captured base, passing review fingerprint,
 same `TaskFiles`, and verified `IssueNumber` to
-[create-pull-request](../create-pull-request/SKILL.md) for its
-[history check](../create-pull-request/SKILL.md#issue-commit-references)
-and PR approval. Use
+[create-pull-request](../create-pull-request/SKILL.md) for preview and PR
+approval. Use
 [request-github-code-review](../request-github-code-review/SKILL.md) only after
 the PR is created or verified for reuse.
 
