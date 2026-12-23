@@ -424,12 +424,11 @@ instead; do not run maintainer E2E setup against a customer or production vault.
   deploy. Setup does not configure these protections. The setup account needs
   permission to provision resources, manage Entra applications/service principals,
   and assign Azure roles on the development resource group.
-1. Push changes matching the [CI/CD path filters](.github/workflows/cicd.yml)
-  to trigger image publication, deployment, and hosted E2E. `main` selects the
+1. Push changes to trigger image publication, deployment, and hosted E2E in
+  [CI/CD](.github/workflows/cicd.yml). `main` selects the
   permanent main/dev target, `release/*` selects the release target, and other
-  branches select the shared branch target. Documentation-only pushes do not
-  trigger this workflow. Branch deployments share one permanent Container App;
-  a later qualifying branch push can replace its deployed image. Review the
+  branches select the shared branch target. Branch deployments share one permanent
+  Container App; a later branch push can replace its deployed image. Review the
   corresponding GitHub Actions run for deployment and hosted E2E results.
 
 1. Bootstrap the intended Admin and configure users as described in
@@ -466,9 +465,11 @@ When a same-repository pull request is merged into a `release/*` branch, the
 cleanup workflow deletes the matching
 `branch-<normalized-branch>-<12-char-ref-hash>` GHCR image.
 After a release branch merge has passed the queued main deployment and E2E run,
-release promotion publishes the semantic release artifacts and deletes the
-matching `release-<normalized-version>-<12-char-ref-hash>` GHCR image. No workflow
-deletes a permanent Container App.
+release promotion gives the exact deployed digest its semantic GHCR tag without
+rebuilding. It creates the corresponding Git tag and GitHub Release and cleans up
+the release candidate when that package version has no protected tags. See the
+[release lifecycle and retry guidance](docs/github-branch-image-versioning-design.md#release-lifecycle).
+No workflow deletes a permanent Container App.
 
 The [maintainer setup script](Deployment/Setup-Maintainer.ps1) configures the
 following GitHub environment variables in `dev`:
@@ -531,7 +532,7 @@ The public image is available at:
 ghcr.io/seekdavidlee/eklee-keyvault:latest
 ```
 
-`latest` is updated by qualifying pushes to `main`; it is not a pinned semantic
+`latest` is updated by pushes to `main`; it is not a pinned semantic
 release and may precede release promotion. Prefer a published stable version tag
 or immutable digest for customer deployments. Forks publish under their own
 `ghcr.io/<owner>/<repository>` path; verify package visibility before assuming
