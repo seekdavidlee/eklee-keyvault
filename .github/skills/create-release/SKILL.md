@@ -10,15 +10,11 @@ user-invocable: true
 * `Version`: bare `MAJOR.MINOR.PATCH`, `major`, `minor`, or `patch`.
 * `RepoRoot`: optional checkout path.
 * `Force`: confirm with the user before including all uncommitted changes.
-* `ReuseMilestone`: confirm the matching milestone's name, state, and URL
-  with the user before reuse, including when it is closed.
 
 ## Invocation
 
 Run [New-Release.ps1](scripts/New-Release.ps1) from the repository root.
-Preview first and show its output. If it reports a matching milestone, request
-approval; if approved, add `$Arguments.ReuseMilestone = $true` and rerun the
-preview.
+Preview first and show its output.
 
 ```powershell
 $Arguments = @{ Version = 'minor' }

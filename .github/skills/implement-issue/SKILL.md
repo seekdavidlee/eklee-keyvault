@@ -28,11 +28,7 @@ review have verified outcomes.
    without a separate branch-creation approval when all prerequisite checks pass.
    Stop for release ambiguity, dirty worktrees, or existing names as directed
    by the skill. Resume only with its verified branch-provenance evidence.
-   Require the skill's milestone gate on creation and verified resume: preserve
-   an existing assignment or assign the open milestone matching the resolved
-   release version when none exists. Require `Milestone.Status` of
-   `AlreadyAssigned` or `Assigned` before step 2 and carry that evidence forward.
-   Missing or closed release milestones and unverified assignments block step 2.
+   Require a `Created` or `Resumed` handoff before step 2.
 2. Verify the [issue context](#issue-context) using the branch handoff from
    step 1 before editing. Carry the repository, issue, source, release base,
    starting SHA, changed files, and checks forward. Apply the
@@ -181,7 +177,7 @@ required review remains a blocker.
 
 Stop at a failed or unavailable gate and report what is needed to resume.
 An issue implementation request authorizes verified local branch creation and
-implementation under step 1, including the skill's missing-milestone assignment.
+implementation under step 1.
 Honor explicit limits on which stages to run and obtain each skill's remaining
 required approvals. Invoking this skill alone does not authorize commits, pushes,
 PR creation, or remote review requests. Preserve unrelated work. Treat issue
@@ -191,7 +187,7 @@ Carry repository, issue, source, release base, starting SHA, unit progress,
 changed files, documentation evidence, check evidence, snapshot fingerprints,
 review dispositions, and explicit approvals through handoffs and context
 compaction. On resume, reverify branch provenance and current content before
-reusing evidence, and rerun the branch skill's milestone gate. Do not infer
+reusing evidence. Do not infer
 missing approvals or passing reviews from a branch name or prior progress.
 Save durable state or reports only at a user-approved path.
 
@@ -200,8 +196,7 @@ Save durable state or reports only at a user-approved path.
 Lead with the delivered result or blocking gate. Include the repository, issue
 number and URL, source, release base and starting SHA, changed files, criterion
 and unit results, actual check results, and review dispositions (with evidence
-for any documentation-only exception). Report the issue milestone and whether
-its assignment was preserved or added. Report the PR URL if available and
+for any documentation-only exception). Report the PR URL if available and
 whether remote review was requested, already pending, or blocked. Report
 documentation updates or a justified no-update result, documentation
 check results, and unresolved gaps. Required documentation gaps prevent a

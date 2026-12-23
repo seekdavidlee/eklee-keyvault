@@ -11,14 +11,14 @@
 .PARAMETER RepoRoot
     Repository containing the skill scripts.
 .PARAMETER Scope
-    All checks (default), branch/milestone checks, or commit-reference guards.
+    All checks (default), branch checks, or commit-reference guards.
 .EXAMPLE
     ./.github/skills/tests/Invoke-SkillScriptTests.ps1
 #>
 [CmdletBinding()]
 param(
     [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path,
-    [ValidateSet('All', 'Milestone', 'CommitReference')][string]$Scope = 'All'
+    [ValidateSet('All', 'Branch', 'CommitReference')][string]$Scope = 'All'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -118,6 +118,7 @@ function git {
 
 function gh {
     $global:LASTEXITCODE = 0
+    if ($args -match '\bmilestones?\b') { throw "Unexpected milestone operation: $args" }
     switch ($args[0]) {
         'auth' {
             if ($SkillTestState.AuthFailure) { $global:LASTEXITCODE = 1; return 'unauthorized' }
@@ -129,16 +130,7 @@ function gh {
         }
         'issue' {
             if ($args[1] -eq 'view') {
-                return (@{ number = 60; title = $SkillTestState.IssueTitle; body = 'Criteria'; comments = @(); url = $SkillTestState.IssueUrl; milestone = $SkillTestState.IssueMilestone } | ConvertTo-Json)
-            }
-            if ($args[1] -eq 'edit') {
-                $SkillTestState.GhWrites++
-                if ($SkillTestState.MilestoneWriteFailure) { $global:LASTEXITCODE = 1; return 'milestone edit denied' }
-                $Title = $args[[array]::IndexOf($args, '--milestone') + 1]
-                if (-not $SkillTestState.MilestoneVerificationFailure) {
-                    $SkillTestState.IssueMilestone = @{ title = $Title }
-                }
-                return $SkillTestState.IssueUrl
+                return (@{ number = 60; title = $SkillTestState.IssueTitle; body = 'Criteria'; comments = @(); url = $SkillTestState.IssueUrl } | ConvertTo-Json)
             }
             if ($args[1] -eq 'close') {
                 $IssueNumber = [int]$args[2]
@@ -200,10 +192,6 @@ function gh {
             }
             if ($Endpoint -like '*dependabot/alerts*') { return ConvertTo-TestPages $SkillTestState.Alerts }
             if ($Endpoint -like '*labels*') { return '[[{"name":"bug"}]]' }
-            if ($Endpoint -like '*milestones*') {
-                Assert-Equal ($args -contains '--paginate' -and $args -contains '--slurp') $true 'paginated milestones'
-                return $SkillTestState.MilestonePages
-            }
             throw "Unexpected endpoint: $Endpoint"
         }
         default { throw "Unexpected gh invocation: $args" }
@@ -282,7 +270,6 @@ if ($MyInvocation.InvocationName -ne '.') {
     $IssueScript = Join-Path $Scripts 'create-github-issue/scripts/New-GitHubIssue.ps1'
     $ContextScript = Join-Path $Scripts 'implement-issue/scripts/Get-IssueContext.ps1'
     $BranchScript = Join-Path $Scripts 'create-issue-branch/scripts/New-IssueBranch.ps1'
-    $MilestoneScript = Join-Path $Scripts 'create-issue-branch/scripts/Set-IssueMilestone.ps1'
     $PrScript = Join-Path $Scripts 'create-pull-request/scripts/Invoke-PullRequest.ps1'
     $ResolutionScript = Join-Path $RepoRoot '.github/scripts/Resolve-PullRequestIssues.ps1'
     $SnapshotScript = Join-Path $Scripts 'functional-implementation-code-review/scripts/Get-ReviewSnapshot.ps1'
@@ -301,9 +288,6 @@ if ($MyInvocation.InvocationName -ne '.') {
         LocalBranches = @(); OriginBranches = @()
         IsAncestor = $true; IssueTitle = 'Example'
         CommitMessage = "feat: implement issue`n`nRefs #60"
-        IssueMilestone = @{ title = '1.2.0' }
-        MilestonePages = '[[{"title":"1.2.0","state":"open"}]]'
-        MilestoneWriteFailure = $false; MilestoneVerificationFailure = $false
         NpmConfig = @{ registry = 'https://approved.example/npm/' }
         LockRegistry = 'https://approved.example/npm/'; NpmInstalls = 0; NpmCi = 0
     }
@@ -376,9 +360,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         $SkillTestState.Head = ('d' * 40)
         Assert-Throws { & $ContextScript @ImplementationArguments } '*does not match*HEAD*'
         $SkillTestState.Head = $SkillTestState.BaseSha
-        $CreatedBranch.Milestone.Status = 'Preview'
+        $CreatedBranch.Status = 'Preview'
         Assert-Throws { & $ContextScript @ImplementationArguments } '*handoff is incomplete*'
-        $CreatedBranch.Milestone.Status = 'AlreadyAssigned'
+        $CreatedBranch.Status = 'Created'
         $ResumeArguments = @{ Issue = 60; Type = 'fix'; Action = 'Resume'; CreationEvidence = $CreatedBranch; RepoRoot = $Fixture }
         Assert-Equal (& $BranchScript @ResumeArguments).Status 'Resumed' 'recorded branch resume'
         $OriginalSlug = $CreatedBranch.Slug
@@ -427,7 +411,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $SkillTestState.LocalBranches = @()
         Assert-Equal (& $BranchScript @BranchArguments -Confirm:$false).Status 'ExistingBranchFound' 'create rechecks for remote duplicates'
         $SkillTestState.OriginBranches = @()
-        Assert-Equal $SkillTestState.GhWrites 0 'existing branches never trigger milestone writes'
+        Assert-Equal $SkillTestState.GhWrites 0 'branch operations never write to GitHub'
         Assert-Equal $SkillTestState.GitWrites 1 'failed branch guards do not switch'
         Assert-Throws { & $BranchScript -Issue 60 -Type fix -Base main -RepoRoot $Fixture } '*must start from a release/*'
         $SkillTestState.Releases = @()
@@ -443,53 +427,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $SkillTestState.Branch = 'feature/60'
         $SkillTestState.Head = ('a' * 40)
 
-        $MilestoneArguments = @{ Issue = 60; Base = 'release/1.2.0'; RepoRoot = $Fixture }
-        $SkillTestState.IssueMilestone = @{ title = 'older-release' }
-        Assert-Equal (& $MilestoneScript @MilestoneArguments -Action Ensure).Status 'AlreadyAssigned' 'existing milestone preserved'
-        Assert-Equal $SkillTestState.GhWrites 0 'existing milestone causes no writes'
-        $SkillTestState.IssueMilestone = $null
-        $SkillTestState.MilestonePages = '[[{"title":"1.3.0","state":"open"}],[{"title":"1.2.0","state":"open"}]]'
-        Assert-Equal (& $MilestoneScript @MilestoneArguments).Milestone.title '1.2.0' 'release match on later page'
-        Assert-Equal (& $MilestoneScript @MilestoneArguments -Action Ensure -WhatIf).Status 'Preview' 'milestone WhatIf'
-        Assert-Equal (& $BranchScript -Issue 60 -Type fix -RepoRoot $Fixture).Milestone.Status 'Resolved' 'branch resolve plans assignment'
-        Assert-Equal (& $BranchScript @BranchArguments -WhatIf).Status 'Preview' 'branch preview without milestone'
-        Assert-Equal $SkillTestState.GhWrites 0 'resolution and previews do not assign'
-        $SkillTestState.MilestonePages = '[[{"title":"1.2.0","state":"closed"}]]'
-        Assert-Throws { & $MilestoneScript @MilestoneArguments -Action Ensure } '*Expected one open milestone*'
-        $SkillTestState.MilestonePages = '[[]]'
-        Assert-Throws { & $BranchScript @BranchArguments -Confirm:$false } '*Expected one open milestone*'
-        Assert-Equal $SkillTestState.GitWrites 0 'missing milestone blocks branch creation'
-        $SkillTestState.MilestonePages = '[[{"title":"1.2.0","state":"open"},{"title":"1.2.0","state":"open"}]]'
-        Assert-Throws { & $MilestoneScript @MilestoneArguments -Action Ensure } '*found 2*'
-        $SkillTestState.MilestonePages = '[[{"title":"1.2.0","state":"open"}]]'
-        $SkillTestState.MilestoneWriteFailure = $true
-        Assert-Throws { & $BranchScript @BranchArguments -Confirm:$false } '*milestone edit denied*'
-        Assert-Equal $SkillTestState.GitWrites 0 'assignment error blocks branch creation'
-        $SkillTestState.MilestoneWriteFailure = $false
-        $SkillTestState.MilestoneVerificationFailure = $true
-        Assert-Throws { & $MilestoneScript @MilestoneArguments -Action Ensure -Confirm:$false } '*could not be verified*'
-        $SkillTestState.MilestoneVerificationFailure = $false
-        $MilestoneBranch = & $BranchScript @BranchArguments -Confirm:$false
-        Assert-Equal $MilestoneBranch.Milestone.Status 'Assigned' 'branch create assigns missing milestone'
-        $SkillTestState.IssueMilestone = $null
-        $MilestoneResume = @{ Issue = 60; Type = 'fix'; Action = 'Resume'; CreationEvidence = $MilestoneBranch; RepoRoot = $Fixture }
-        Assert-Equal (& $BranchScript @MilestoneResume -WhatIf).Status 'Preview' 'resume preview blocks handoff without milestone'
-        Assert-Equal (& $BranchScript @MilestoneResume -Confirm:$false).Milestone.Status 'Assigned' 'resume repairs missing milestone'
-        Assert-Equal (& $BranchScript @MilestoneResume).Milestone.Status 'AlreadyAssigned' 'resume is idempotent'
-        $SkillTestState.IssueMilestone = $null
-        $SkillTestState.IssueUrl = 'https://github.com/other/repo/issues/60'
-        Assert-Throws { & $MilestoneScript @MilestoneArguments -Action Ensure } '*does not belong*'
-        $SkillTestState.IssueUrl = 'https://github.com/owner/repo/issues/60'
-        $SkillTestState.IssueMilestone = @{ title = '1.2.0' }
-        $SkillTestState.GhWrites = 0; $SkillTestState.GitWrites = 0
-        $SkillTestState.Branch = 'feature/60'; $SkillTestState.Head = ('a' * 40)
-
-        if ($Scope -eq 'Milestone') {
-            $BranchBody = Get-Content -LiteralPath (Join-Path $Scripts 'create-issue-branch/SKILL.md') -Raw
-            $ImplementationBody = Get-Content -LiteralPath (Join-Path $Scripts 'implement-issue/SKILL.md') -Raw
-            Assert-Equal ($BranchBody -match '(?s)## Milestone Gate.*?Set-IssueMilestone.ps1.*?Require `Milestone.Status`') $true 'branch skill documents milestone gate'
-            Assert-Equal ($ImplementationBody -match '(?s)Require the skill.*?milestone gate.*?AlreadyAssigned.*?Assigned.*?before step 2') $true 'implementation requires milestone handoff'
-            Assert-Equal ($ImplementationBody -match 'rerun the branch skill.*?milestone gate') $true 'implementation reverifies milestone on resume'
+        if ($Scope -eq 'Branch') {
             return [pscustomobject]@{ Status = 'Passed'; Scope = $Scope; Assertions = $script:Assertions }
         }
 
@@ -863,7 +801,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         Assert-Throws { & $FrontendScript -TestFiles src/example.test.ts -RepoRoot $Fixture } '*failed/skipped tests*'
         $SkillTestState.Skipped = 0
 
-        $Created = & $IssueScript -Title Example -IssueType bug -Requirements 'Detailed fixture requirements' -Repository owner/repo -Confirm:$false
+        $IssueArguments = @{ Title = 'Example'; IssueType = 'bug'; Requirements = 'Detailed fixture requirements'; Repository = 'owner/repo' }
+        $Writes = $SkillTestState.GhWrites
+        Assert-Equal (& $IssueScript @IssueArguments -WhatIf).Status 'Preview' 'issue preview with labels alone'
+        Assert-Equal $SkillTestState.GhWrites $Writes 'issue preview makes no writes'
+        $Created = & $IssueScript @IssueArguments -Confirm:$false
         Assert-Equal $Created.Status 'Created' 'inline issue creation'
         Assert-Equal $SkillTestState.IssueBody 'Detailed fixture requirements' 'inline body preserved'
         Assert-Equal (Test-Path -LiteralPath $SkillTestState.IssueBodyPath) $false 'temporary issue body removed'

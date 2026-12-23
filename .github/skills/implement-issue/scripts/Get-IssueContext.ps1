@@ -48,7 +48,6 @@ if ($MyInvocation.InvocationName -ne '.') {
             return [pscustomobject]@{ Status = $Status; Context = $Context; Issue = $Details }
         }
         if ($BranchHandoff.Status -cnotin @('Created', 'Resumed') -or
-            $BranchHandoff.Milestone.Status -cnotin @('AlreadyAssigned', 'Assigned') -or
             $BranchHandoff.Context.Repository -cne $Context.Repository -or
             $BranchHandoff.Issue.number -ne $Details.number -or
             $BranchHandoff.Source -cne $Context.Source -or

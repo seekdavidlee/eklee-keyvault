@@ -9,7 +9,7 @@
     Accepts either a stable semantic version or a semantic-version increment
     (major, minor, or patch). Increment requests are calculated from the highest
     existing release branch. The script completes its read-only Git and GitHub
-    preflight checks before creating or reusing a milestone, creating a local
+    preflight checks before creating a local
     release/<version> branch at main, committing the UI package version and
     lockfile, and pushing the branch. After a successful live run, the script
     checks out the new release branch. Release publication is owned by the
@@ -18,7 +18,7 @@
     The preflight requires local main to be reachable from origin/main, a clean
     working tree unless -Force is supplied, npm, and a local main checkout
     whenever -Force is used. It also requires no matching local or remote release
-    branch, explicit approval to reuse one matching GitHub milestone, and an
+    branch and an
     authenticated GitHub CLI account with repository write access. It does not
     create tags or clean up state after a later mutation fails.
 
@@ -34,18 +34,14 @@
     on local main and include them in the release branch. All other preflight
     safeguards still apply.
 
-.PARAMETER ReuseMilestone
-    Allows reuse of one existing matching milestone without modifying it.
-    Its state and issue associations are preserved, even if it is closed.
-
 .PARAMETER RepoRoot
     The repository root. Defaults to the repository root inferred from this
     script's location.
 
 .OUTPUTS
     PSCustomObject containing the resolved version, previous version, release
-    branch, milestone state, target commit, mutation states, local-change
-    handling, version commit, and the WhatIf, Force, and ReuseMilestone flags.
+    branch, target commit, mutation states, local-change handling, version
+    commit, and the WhatIf and Force flags.
 
 .NOTES
     -WhatIf performs all read-only preflight checks and reports planned
@@ -70,9 +66,6 @@ param(
 
     [Parameter()]
     [switch]$Force,
-
-    [Parameter()]
-    [switch]$ReuseMilestone,
 
     [Parameter()]
     [ValidateNotNullOrEmpty()]
@@ -468,32 +461,6 @@ function Set-ReleaseApplicationVersion {
     }
 }
 
-function Get-GitHubMilestones {
-    [OutputType([object[]])]
-    param(
-        [Parameter(Mandatory = $true)]
-        [ValidateNotNullOrEmpty()]
-        [string]$Repository
-    )
-
-    $result = Invoke-Gh -Arguments @(
-        'api',
-        '--paginate',
-        '--slurp',
-        "/repos/$Repository/milestones?state=all&per_page=100"
-    )
-    $json = $result.Output -join [Environment]::NewLine
-
-    try {
-        $pages = @($json | ConvertFrom-Json -Depth 10)
-    }
-    catch {
-        throw "GitHub returned invalid milestone data: $($_.Exception.Message)"
-    }
-
-    return @($pages | ForEach-Object { $_ | ForEach-Object { $_ } })
-}
-
 function Assert-GitHubRepositoryWriteAccess {
     param(
         [Parameter(Mandatory = $true)]
@@ -510,7 +477,7 @@ function Assert-GitHubRepositoryWriteAccess {
     $hasWriteAccess = ($result.Output -join '').Trim()
 
     if ($hasWriteAccess -cne 'true') {
-        throw "The authenticated GitHub account does not have write access to '$Repository'. Authenticate gh with an account that can create milestones before preparing a release."
+        throw "The authenticated GitHub account does not have write access to '$Repository'."
     }
 }
 
@@ -525,9 +492,6 @@ function Invoke-ReleasePreparation {
         [Parameter()]
         [switch]$Force,
 
-        [Parameter()]
-        [switch]$ReuseMilestone,
-
         [Parameter(Mandatory = $true)]
         [ValidateNotNullOrEmpty()]
         [string]$RepoRoot
@@ -539,7 +503,7 @@ function Invoke-ReleasePreparation {
         throw 'Git is required to create and push a release branch.'
     }
     if ($null -eq (Get-Command -Name gh -ErrorAction SilentlyContinue)) {
-        throw 'GitHub CLI (gh) is required to query and create release milestones.'
+        throw 'GitHub CLI (gh) is required to verify repository write access.'
     }
     $npm = if ($IsWindows) { 'npm.cmd' } else { 'npm' }
     if ($null -eq (Get-Command -Name $npm -ErrorAction SilentlyContinue)) {
@@ -604,35 +568,6 @@ function Invoke-ReleasePreparation {
             throw 'GitHub CLI did not return the current repository name.'
         }
         Assert-GitHubRepositoryWriteAccess -Repository $repository
-
-        $matchingMilestones = @(Get-GitHubMilestones -Repository $repository | Where-Object { $_.title -ceq $releaseVersion })
-        if ($matchingMilestones.Count -gt 1) {
-            throw "Multiple GitHub milestones match '$releaseVersion'. Resolve the ambiguity before preparing this release."
-        }
-        if ($matchingMilestones.Count -eq 1 -and -not $ReuseMilestone) {
-            $milestone = $matchingMilestones[0]
-            throw "GitHub milestone '$releaseVersion' already exists ($($milestone.state)): $($milestone.html_url). Approve reuse and specify -ReuseMilestone to proceed. No release branch was created or pushed."
-        }
-
-        $milestoneCreated = $false
-        if ($matchingMilestones.Count -eq 0) {
-            $createMilestoneApproved = $PSCmdlet.ShouldProcess(
-                "$repository milestone $releaseVersion",
-                'Create GitHub milestone'
-            )
-            Assert-MutationApproved -Approved $createMilestoneApproved -IsWhatIf $WhatIfPreference -Action 'creating the GitHub milestone'
-            if ($createMilestoneApproved) {
-                $null = Invoke-Gh -Arguments @(
-                    'api',
-                    '--method',
-                    'POST',
-                    "/repos/$repository/milestones",
-                    '-f',
-                    "title=$releaseVersion"
-                )
-                $milestoneCreated = $true
-            }
-        }
 
         $targetCommit = ((Invoke-Git -Arguments @('rev-parse', 'main^{commit}')).Output -join '').Trim()
         $branchCreated = $false
@@ -725,27 +660,11 @@ function Invoke-ReleasePreparation {
             }
         }
 
-        $milestoneState = if ($matchingMilestones.Count -gt 0) {
-            ($matchingMilestones | ForEach-Object { $_.state }) -join ', '
-        }
-        elseif ($milestoneCreated) {
-            'created'
-        }
-        else {
-            'not-created'
-        }
-
         return [pscustomobject]@{
             PreviousVersion = $release.PreviousVersion
             Version = $release.Version
             Request = $release.Request
             ReleaseBranch = $releaseBranch
-            Milestone = $releaseVersion
-            MilestoneState = $milestoneState
-            MilestoneExists = ($matchingMilestones.Count -gt 0) -or $milestoneCreated
-            MilestoneCreated = $milestoneCreated
-            MilestoneReused = ($matchingMilestones.Count -eq 1)
-            MilestoneUrl = if ($matchingMilestones.Count -eq 1) { $matchingMilestones[0].html_url } else { $null }
             TargetCommit = $targetCommit
             BranchCreated = $branchCreated
             LocalChangesDetected = $localChangesDetected
@@ -756,7 +675,6 @@ function Invoke-ReleasePreparation {
             BranchCheckedOut = $branchCheckedOut
             WhatIf = [bool]$WhatIfPreference
             Force = [bool]$Force
-            ReuseMilestone = [bool]$ReuseMilestone
         }
     }
     finally {
@@ -770,7 +688,7 @@ function Invoke-ReleasePreparation {
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        Invoke-ReleasePreparation -Version $Version -Force:$Force -ReuseMilestone:$ReuseMilestone -RepoRoot $RepoRoot -WhatIf:$WhatIfPreference
+        Invoke-ReleasePreparation -Version $Version -Force:$Force -RepoRoot $RepoRoot -WhatIf:$WhatIfPreference
     }
     catch {
         Write-Error -ErrorAction Continue "Release preparation failed: $($_.Exception.Message)"

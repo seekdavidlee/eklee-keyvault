@@ -17,7 +17,6 @@ Create one implementation-ready issue using
 * `Requirements`: non-empty Markdown body; alternatively supply an existing
   `RequirementsFile`.
   Read the matching outline in [issue templates](references/issue-templates.md).
-* `Milestone`: optional exact open milestone title.
 * `Repository`: optional `owner/name`; defaults to the current repository.
 
 Ask for missing requirements, preserve the user's meaning, and leave unknowns
@@ -38,18 +37,15 @@ $Preview = & ./.github/skills/create-github-issue/scripts/New-GitHubIssue.ps1 @A
 
 ## Outputs And Approval
 
-* `MilestoneSelectionRequired`: ask the user to select from `OpenMilestones`,
-  add that exact `Milestone` to the arguments, and preview again.
-* `Preview`: show the resolved repository, type, milestone, and proposed body.
-* `Created`: report `IssueUrl`, repository, type label, and milestone.
+* `Preview`: show the resolved repository, type, and proposed body.
+* `Created`: report `IssueUrl`, repository, and type label.
 * Error: report the cause and stop; do not create missing metadata or substitute
   different inputs.
 
 Only after explicit approval following a successful preview, rerun the same
-arguments with the returned repository and milestone, without `-WhatIf`:
+arguments with the returned repository, without `-WhatIf`:
 
 ```powershell
 $Arguments.Repository = $Preview.Repository
-$Arguments.Milestone = $Preview.Milestone
 $Created = & ./.github/skills/create-github-issue/scripts/New-GitHubIssue.ps1 @Arguments -Confirm:$false
 ```
