@@ -98,6 +98,7 @@ than a branch tag.
 3. A `release/<version>` branch is created when release stabilization begins.
 4. GitHub Actions builds the release candidate and updates `release-<version>`.
 5. Fixes merged into the release branch rebuild and overwrite that candidate tag.
+   The release branch head must pass push CI before promotion to `main`.
 6. When a same-repository `release/MAJOR.MINOR.PATCH` pull request merges into
    `main`, CI passes the bare version and merge SHA to the Docker build. The UI
    and API use that build's release metadata.
@@ -111,8 +112,40 @@ than a branch tag.
    removes the release candidate only if its package version is safe to delete.
 
 CI runs on branch pushes, including documentation-only pushes, so path filters
-cannot skip a release merge. An unrelated push to `main` does not publish a
-semantic release.
+cannot skip a release head or merge. An unrelated push to `main` does not
+publish a semantic release.
+
+### Required checks on `main`
+
+In **Settings > Rules > Rulesets**, edit the active `main branch` ruleset.
+Keep its default-branch target and pull request requirement. Enable
+**Require status checks to pass** and add both checks from **GitHub Actions**:
+
+| Required check | What it verifies |
+| --- | --- |
+| `release/promotion-policy` | The PR targets `main` from a same-repository `release/MAJOR.MINOR.PATCH` branch. Leading zeroes, `v` prefixes, and suffixes are rejected. |
+| `release/head-ci` | Push CI on the current release head passed setup, .NET and npm checks, image build and push, deployment, and hosted Playwright. |
+
+Add these requirements only for `main`, not for work-branch PRs into release
+branches. The PR policy reads branch metadata without checking out PR code, so
+the updated policy must be on `main` before enabling enforcement. GitHub may
+require a recent successful run before a check appears in the picker. After
+rollout, let a release branch containing the updated push workflow pass CI and
+open a release PR to `main` before configuring the checks. Confirm both appear
+as required in the PR and that their expected source is GitHub Actions. Keep
+these check names unique across workflows.
+
+The push workflow reports `release/head-ci` on the pushed SHA. Missing, queued,
+failed, or canceled CI does not pass, and a result on an older SHA does not
+carry forward. The PR updates when push CI completes; rerun failed CI on the
+same head or push a new commit to retry without reopening the PR. Keep push CI
+free of path filters. If the head commit suppressed Actions with `[skip ci]`,
+push a new commit without the skip directive.
+
+The live `main branch` ruleset had no required status checks when issue #77 was
+implemented. A maintainer still needs to enable both checks and confirm on a
+live release PR that merging is blocked while CI is pending and unblocked after
+it succeeds. Post-merge publication still requires successful CI on `main`.
 
 ### Retrying promotion
 
@@ -146,12 +179,8 @@ The workflow will delete:
 * A normal source branch after it is merged into a release branch.
 * A `release/<version>` branch after it is merged into `main`.
 
-The repository must enforce this promotion flow with the required
-`release/promotion-policy` pull request check: only a same-repository `release/*`
-branch may target `main`. The check prevents direct development-branch merges
-from deploying to the production environment and from bypassing the documented
-cleanup lifecycle. Branch rules remain a GitHub repository configuration
-concern, so this check must be required by the `main` ruleset.
+The [required checks on `main`](#required-checks-on-main) prevent direct
+development-branch merges from bypassing the release and cleanup lifecycle.
 
 For each accepted merge, the cleanup workflow also deletes the corresponding
 temporary Azure Container App and matching mutable GHCR image version:

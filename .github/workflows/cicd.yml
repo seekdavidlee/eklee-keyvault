@@ -2,7 +2,7 @@ name: CI/CD
 
 on:
   push:
-    # A release merge must run CI even if its changed paths are documentation only.
+    # Release heads and merges need CI even for documentation-only changes.
     branches:
       - '**'
 
@@ -460,3 +460,37 @@ jobs:
             Eklee.KeyVault.UI/test-results/
             Eklee.KeyVault.UI/playwright-results.json
           retention-days: 7
+
+  release-head-ci:
+    # A skipped job counts as passing, so use a different name outside release pushes.
+    name: ${{ needs.setup.outputs.target == 'release' && 'release/head-ci' || 'Release head CI (not applicable)' }}
+    needs: [setup, test-dotnet, test-npm, build-and-push, deploy]
+    if: ${{ always() && needs.setup.outputs.target == 'release' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every CI job to succeed
+        env:
+          SETUP_RESULT: ${{ needs.setup.result }}
+          DOTNET_RESULT: ${{ needs.test-dotnet.result }}
+          NPM_RESULT: ${{ needs.test-npm.result }}
+          IMAGE_RESULT: ${{ needs.build-and-push.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$SETUP_RESULT" != success || "$DOTNET_RESULT" != success || "$NPM_RESULT" != success ||
+            "$IMAGE_RESULT" != success || "$DEPLOY_RESULT" != success ]]; then
+            echo "::error::The release head requires successful push CI."
+            printf 'Setup: %s; .NET: %s; npm: %s; image: %s; deploy and E2E: %s\n' \
+              "$SETUP_RESULT" "$DOTNET_RESULT" "$NPM_RESULT" "$IMAGE_RESULT" "$DEPLOY_RESULT"
+            exit 1
+          fi
+
+      - name: Reject a canceled workflow
+        if: ${{ cancelled() }}
+        shell: bash
+        run: |
+          echo "::error::The release head CI workflow was canceled."
+          exit 1

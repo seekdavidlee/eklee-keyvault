@@ -1,13 +1,13 @@
 name: Validate Release Promotion
 
 on:
-  pull_request:
+  # Read only PR metadata; run the policy from main, never from the PR.
+  pull_request_target:
     branches:
       - main
     types: [opened, synchronize, reopened, edited]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   release-promotion:
@@ -23,8 +23,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ "$HEAD_REPOSITORY" != "$BASE_REPOSITORY" || "$HEAD_BRANCH" != release/* ]]; then
-            echo "::error::Only a release/* branch from this repository may merge into main."
+          if [[ "$HEAD_REPOSITORY" != "$BASE_REPOSITORY" ||
+            ! "$HEAD_BRANCH" =~ ^release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Only a release/MAJOR.MINOR.PATCH branch from this repository may merge into main."
             echo "Source: ${HEAD_REPOSITORY}:${HEAD_BRANCH}"
             exit 1
           fi
