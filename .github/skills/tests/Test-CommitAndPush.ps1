@@ -9,7 +9,7 @@ $Checkout = Join-Path $Temp 'checkout'
 $Remote = Join-Path $Temp 'remote.git'
 $Branch = 'fix/80-issue-aware-publication'
 $RepositoryUrl = 'https://github.com/owner/keyvault'
-$State = @{ IssueLookups = 0; Pushes = 0; WrongRemote = $false; RewriteMessage = $false }
+$State = @{ IssueLookups = 0; Pushes = 0; WrongBase = $false; WrongRemote = $false; RewriteMessage = $false; ConcurrentStage = $false }
 
 function git {
     if ($args[0] -eq 'interpret-trailers') {
@@ -24,15 +24,17 @@ function git {
         & $GitExe @args
     }
     elseif ($args[0] -eq 'ls-remote' -and $args[2] -eq $RepositoryUrl) {
-        if ($State.WrongRemote) {
+        if (($State.WrongBase -and $args[3] -eq 'refs/heads/release/1.3.3') -or
+            ($State.WrongRemote -and $args[3] -eq "refs/heads/$Branch")) {
             $global:LASTEXITCODE = 0
             return "$('0' * 40)`t$($args[3])"
         }
         $args[2] = $Remote
         & $GitExe @args
     }
-    elseif ($args[0] -eq 'commit' -and $State.RewriteMessage) {
-        $args[$args.Count - 1] = 'changed by commit hook'
+    elseif ($args[0] -eq 'commit-tree') {
+        if ($State.ConcurrentStage) { & $GitExe add -- unrelated.txt }
+        if ($State.RewriteMessage) { $args[[Array]::IndexOf($args, '-m') + 1] = 'changed commit message' }
         & $GitExe @args
     }
     else { & $GitExe @args }
@@ -132,6 +134,8 @@ try {
         $null = Invoke-SkillCommand git @('restore', '--staged', '--', 'unrelated.txt')
 
         $null = Invoke-SkillCommand git @('branch', 'release/1.3.3')
+        $null = Invoke-SkillCommand git @('update-ref', 'refs/remotes/origin/release/1.3.3', $PreviewHead)
+        $null = Invoke-SkillCommand git @('push', $Remote, 'refs/heads/release/1.3.3')
         $null = Invoke-SkillCommand git @('switch', 'release/1.3.3')
         Assert-Rejected { & $Workflow @Task @Approval } '*does not match the expected branch*'
         $Task.ExpectedBranch = 'release/1.3.3'
@@ -149,11 +153,19 @@ try {
         $null = Invoke-SkillCommand git @('commit', '--allow-empty', '-m', 'Advance HEAD')
         Assert-Rejected { & $Workflow @Task @Approval } '*preview is stale*'
 
+        $Task.Base = 'release/1.3.3'
+        $Task.ReviewedFingerprint = (Get-SkillSnapshot -Context (Get-SkillContext) -Base $Task.Base -TaskFiles $Task.TaskFiles).Fingerprint
+        Set-Content -LiteralPath 'selected file.txt' -Value 'changed after review'
+        Assert-Rejected { & $Workflow @Task -Action Preview } '*passing review snapshot is stale*'
+        Set-Content -LiteralPath 'selected file.txt' -Value 'selected'
         $Preview = & $Workflow @Task -Action Preview
         $Approval.ApprovedFingerprint = $Preview.Fingerprint
+        $State.ConcurrentStage = $true
         $Commit = & $Workflow @Task @Approval
+        $State.ConcurrentStage = $false
         Assert-Test ($Commit.Status -ceq 'Committed' -and $State.Pushes -eq 0 -and
-            (Invoke-SkillCommand git @('status', '--porcelain')) -ceq '?? unrelated.txt') 'Commit crossed approval or file scope.'
+            (Invoke-SkillCommand git @('status', '--porcelain')) -ceq 'A  unrelated.txt') 'Commit crossed approval or file scope.'
+        $null = Invoke-SkillCommand git @('restore', '--staged', '--', 'unrelated.txt')
         $null = Invoke-SkillCommand git @('tag', '--annotate', 'local-only', '-m', 'Do not publish')
 
         $Push = @{ Action = 'Push'; ExpectedBranch = $Branch; CommitReceipt = $Commit; RepoRoot = $Checkout; Confirm = $false }
@@ -164,6 +176,15 @@ try {
         Assert-Rejected { & $Workflow @Push -PushAuthorized } '*failed verification*'
         Assert-Test ($State.Pushes -eq 0) 'Unverified commit reached Git push.'
         $Push.CommitReceipt = $Commit
+        Set-Content -LiteralPath 'selected file.txt' -Value 'changed after commit'
+        Assert-Rejected { & $Workflow @Push -PushAuthorized } '*passing review snapshot is stale*'
+        Set-Content -LiteralPath 'selected file.txt' -Value 'selected'
+        Assert-Test ($State.Pushes -eq 0) 'Stale review reached Git push.'
+        $Task.Remove('Base')
+        $Task.Remove('ReviewedFingerprint')
+        $State.WrongBase = $true
+        Assert-Rejected { & $Workflow @Push -PushAuthorized } '*review base changed on the remote*'
+        $State.WrongBase = $false
         $State.WrongRemote = $true
         Assert-Rejected { & $Workflow @Push -PushAuthorized } '*Remote branch does not point to the approved commit*'
         $State.WrongRemote = $false
@@ -177,9 +198,10 @@ try {
         $Approval.ApprovedFingerprint = (& $Workflow @Task -Action Preview).Fingerprint
         $State.RewriteMessage = $true
         Assert-Rejected { & $Workflow @Task @Approval } '*failed verification*'
-        Assert-Test ($State.Pushes -eq 2) 'Commit verification failure caused an additional push.'
+        Assert-Test ($State.Pushes -eq 2 -and (Invoke-SkillCommand git @('rev-parse', 'HEAD')) -ceq $Commit.Commit) 'Commit verification failure changed the branch or caused an additional push.'
 
         $State.RewriteMessage = $false
+        $null = Invoke-SkillCommand git @('restore', '--source=HEAD', '--staged', '--worktree', '--', 'selected file.txt')
         $null = Invoke-SkillCommand git @('switch', 'release/1.3.3')
         $Task.ExpectedBranch = 'release/1.3.3'
         $Task.TaskFiles = @('unrelated.txt')

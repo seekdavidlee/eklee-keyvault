@@ -8,6 +8,8 @@ param(
     [string[]]$TaskFiles,
     [string]$Message,
     [ValidateRange(0, [int]::MaxValue)][int]$IssueNumber,
+    [string]$Base,
+    [ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ReviewedFingerprint,
     [string]$ApprovedFingerprint,
     [pscustomobject]$CommitReceipt,
     [switch]$CommitAuthorized,
@@ -20,6 +22,35 @@ param(
 function Get-ChangedPaths {
     param([string[]]$GitArguments)
     (Invoke-SkillCommand git $GitArguments) -split "`0" | Where-Object { $_ }
+}
+
+function Get-WorkingPaths {
+    Get-ChangedPaths @('diff', '--name-only', '-z', '--no-renames', 'HEAD', '--')
+    Get-ChangedPaths @('ls-files', '-z', '--others', '--exclude-standard')
+}
+
+function Assert-ReviewedSelection {
+    param([string]$ReviewBase, [string]$Fingerprint, [string[]]$Paths, [array]$ApprovedFiles, [switch]$BeforePush)
+
+    if ([bool]$ReviewBase -ne [bool]$Fingerprint) { throw 'Supply both the review base and the passing review fingerprint.' }
+    if (-not $Fingerprint) { return }
+    $null = Invoke-SkillCommand git @('check-ref-format', "refs/remotes/origin/$ReviewBase")
+    $Snapshot = Get-SkillSnapshot -Context $Context -Base $ReviewBase -TaskFiles $Paths
+    if ($Snapshot.Fingerprint -ine $Fingerprint) { throw 'The passing review snapshot is stale or mismatched.' }
+    foreach ($File in $ApprovedFiles) {
+        $ReviewedFile = $Snapshot.Files | Where-Object { $_.Path -ceq $File.Path }
+        if (-not $ReviewedFile -or $ReviewedFile.Hash -cne $File.Hash) {
+            throw "Approved content differs from the passing review snapshot: $($File.Path)"
+        }
+    }
+    if ($BeforePush) {
+        if (@(Get-WorkingPaths | Where-Object { $_ -cin $Snapshot.Files.Path }).Count) {
+            throw 'The reviewed paths must match the committed content before pushing.'
+        }
+        $Ref = "refs/heads/$ReviewBase"
+        $Remote = Invoke-SkillCommand git @('ls-remote', '--heads', $PushUrl, $Ref)
+        if ($Remote -cne "$($Snapshot.BaseSha)`t$Ref") { throw 'The review base changed on the remote. Review the current snapshot before pushing.' }
+    }
 }
 
 function Add-MessageTrailer {
@@ -86,7 +117,7 @@ function Get-ApprovedFiles {
 }
 
 function Assert-VerifiedCommit {
-    param($Receipt)
+    param($Receipt, [switch]$BeforeUpdate)
     $Sha = '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'
     if ($Receipt.Status -cne 'Committed' -or $Receipt.Repository -cne $Context.Repository -or
         $Receipt.Branch -cne $ExpectedBranch -or $Receipt.PushUrl -cne $PushUrl -or
@@ -94,7 +125,8 @@ function Assert-VerifiedCommit {
         $Receipt.Tree -cnotmatch $Sha -or -not $Receipt.TaskFiles -or -not $Receipt.Message) {
         throw 'Commit receipt does not match the repository, branch, or push destination.'
     }
-    Assert-CurrentHead $Receipt.Commit
+    if ($BeforeUpdate) { Assert-CurrentHead $Receipt.Head }
+    else { Assert-CurrentHead $Receipt.Commit }
     $Info = Invoke-SkillCommand git @('show', '-s', '--format=%P%n%T%n%B', $Receipt.Commit)
     $Parent, $Tree, $CommittedMessage = $Info -split "`n", 3
     $Files = @(Get-ChangedPaths @(
@@ -121,13 +153,15 @@ try {
     if ($PushUrl -cnotin $AllowedUrls) { throw 'Origin must have one push URL matching the verified GitHub repository.' }
 
     if ($Action -eq 'Push') {
-        if (-not $PushAuthorized -or $CommitAuthorized -or -not $CommitReceipt) {
+        if (-not $PushAuthorized -or $CommitAuthorized -or -not $CommitReceipt -or $Base -or $ReviewedFingerprint) {
             throw 'Push requires separate named-branch approval and the verified commit receipt.'
         }
         Assert-VerifiedCommit $CommitReceipt
         $Commit = $CommitReceipt.Commit
         $Ref = "refs/heads/$ExpectedBranch"
         if (-not $PSCmdlet.ShouldProcess("$PushUrl $Ref", "Push $Commit")) { return }
+        Assert-ReviewedSelection -ReviewBase $CommitReceipt.Base -Fingerprint $CommitReceipt.ReviewedFingerprint `
+            -Paths $CommitReceipt.TaskFiles -BeforePush
         Assert-CurrentHead $Commit
         try {
             $null = Invoke-SkillCommand git @(
@@ -191,34 +225,62 @@ try {
     $StagedArgs = @('diff', '--cached', '--name-only', '-z', '--no-renames', '--')
     if (@(Get-ChangedPaths $StagedArgs).Count) { throw 'The index already contains staged changes.' }
     $TaskFiles = @($TaskFiles | Sort-Object -CaseSensitive -Unique)
-    $Working = @(
-        Get-ChangedPaths @('diff', '--name-only', '-z', '--no-renames', 'HEAD', '--')
-        Get-ChangedPaths @('ls-files', '-z', '--others', '--exclude-standard')
-    )
+    $Working = @(Get-WorkingPaths)
     if (@($TaskFiles | Where-Object { $_ -cnotin $Working }).Count) {
         throw 'Every task file must be a changed, nonignored repository path.'
     }
     $Files = @(Get-ApprovedFiles $TaskFiles)
+    Assert-ReviewedSelection -ReviewBase $Base -Fingerprint $ReviewedFingerprint -Paths $TaskFiles -ApprovedFiles $Files
     $Identity = [ordered]@{
         Repository = $Context.Repository; Root = $Root; Branch = $ExpectedBranch; Head = $Context.Head
         PushUrl = $PushUrl; IssueNumber = $ResolvedIssue; Message = $FinalMessage; Files = $Files
+        Base = $Base; ReviewedFingerprint = $ReviewedFingerprint
     }
     $Snapshot = $Identity | ConvertTo-Json -Compress -Depth 6
     $Fingerprint = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Snapshot)))
     $Preview = [pscustomobject]@{
         Status = 'Preview'; Repository = $Context.Repository; Branch = $ExpectedBranch; Head = $Context.Head
         PushUrl = $PushUrl; IssueNumber = $ResolvedIssue; TaskFiles = $TaskFiles
-        Message = $FinalMessage; Fingerprint = $Fingerprint
+        Message = $FinalMessage; Fingerprint = $Fingerprint; Base = $Base; ReviewedFingerprint = $ReviewedFingerprint
     }
     if ($Action -eq 'Preview') { return $Preview }
     if ($Fingerprint -cne $ApprovedFingerprint) { throw 'The approved preview is stale. Preview and approve the changes again.' }
     if (-not $PSCmdlet.ShouldProcess("$($Context.Repository) $ExpectedBranch", 'Commit approved files')) { return $Preview }
 
-    $ExpectedBlobs = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
-    foreach ($File in $Files) {
-        if ($File.Hash) {
-            $ExpectedBlobs[$File.Path] = (Invoke-SkillCommand git @('hash-object', "--path=$($File.Path)", '--', $File.Path)).Trim()
+    foreach ($Hook in @('pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit')) {
+        $HookPath = Invoke-SkillCommand git @('rev-parse', '--git-path', "hooks/$Hook")
+        if (Test-Path -LiteralPath $HookPath -PathType Leaf) {
+            throw "Commit hook $Hook is configured. This workflow cannot run it against a sealed commit tree."
         }
+    }
+    $UseFileMode = (Invoke-SkillCommand git @('config', '--type=bool', '--default=true', '--get', 'core.fileMode')) -ceq 'true'
+    $Sign = (Invoke-SkillCommand git @('config', '--type=bool', '--default=false', '--get', 'commit.gpgSign')) -ceq 'true'
+    $ExpectedBlobs = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    $ExpectedModes = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    $TempDirectory = [IO.Directory]::CreateTempSubdirectory('keyvault-commit-')
+    $CapturedFile = Join-Path $TempDirectory.FullName 'content'
+    try {
+        foreach ($File in $Files | Where-Object Hash) {
+            # Hash the same bytes for approval and Git's path-specific clean filters.
+            Copy-Item -LiteralPath $File.Path -Destination $CapturedFile -Force
+            if ((Get-FileHash -LiteralPath $CapturedFile -Algorithm SHA256).Hash -cne $File.Hash) {
+                throw "Selected file changed after approval: $($File.Path)"
+            }
+            $ExpectedBlobs[$File.Path] = (Invoke-SkillCommand git @('hash-object', "--path=$($File.Path)", '--', $CapturedFile)).Trim()
+            $Mode = '100644'
+            if ($UseFileMode -and -not $IsWindows) {
+                if ($File.Executable) { $Mode = '100755' }
+            }
+            else {
+                $OldMode = Invoke-SkillCommand git @('--literal-pathspecs', 'ls-tree', '--format=%(objectmode)', $Context.Head, '--', $File.Path)
+                if ($OldMode -ceq '100755') { $Mode = $OldMode }
+            }
+            $ExpectedModes[$File.Path] = $Mode
+        }
+    }
+    finally {
+        [IO.File]::Delete($CapturedFile)
+        $TempDirectory.Delete()
     }
     Assert-CurrentHead $Context.Head
     if (@(Get-ChangedPaths $StagedArgs).Count) { throw 'The index already contains staged changes.' }
@@ -226,13 +288,6 @@ try {
     $Staged = @(Get-ChangedPaths $StagedArgs)
     if (-not (Test-SamePaths $Staged $TaskFiles)) {
         throw 'Staged paths differ from the approved files. Inspect the index before retrying.'
-    }
-    foreach ($File in $Files) {
-        $Entry = Invoke-SkillCommand git @('--literal-pathspecs', 'ls-files', '--stage', '--', $File.Path)
-        if (($File.Hash -and $Entry -cnotmatch "^100(644|755) $($ExpectedBlobs[$File.Path]) 0`t") -or
-            (-not $File.Hash -and $Entry)) {
-            throw "Staged content differs from the preview: $($File.Path). Inspect the index before retrying."
-        }
     }
     $RestagedFiles = @(Get-ApprovedFiles $TaskFiles)
     if ((ConvertTo-Json -InputObject $RestagedFiles -Compress) -cne (ConvertTo-Json -InputObject $Files -Compress)) {
@@ -245,15 +300,27 @@ try {
     if (-not (Test-SamePaths $TreeFiles $TaskFiles)) {
         throw 'Staged tree differs from the approved files. Inspect the index before retrying.'
     }
+    foreach ($File in $Files) {
+        $Entry = Invoke-SkillCommand git @('--literal-pathspecs', 'ls-tree', '--format=%(objectmode) %(objectname)', $Tree, '--', $File.Path)
+        $ExpectedEntry = if ($File.Hash) { "$($ExpectedModes[$File.Path]) $($ExpectedBlobs[$File.Path])" } else { '' }
+        if ($Entry -cne $ExpectedEntry) {
+            throw "Staged tree content differs from the preview: $($File.Path). Inspect the index before retrying."
+        }
+    }
     Assert-OrdinaryCommit
     Assert-CurrentHead $Context.Head
-    $null = Invoke-SkillCommand git @('commit', '--cleanup=verbatim', '-m', $FinalMessage)
+    $CommitArgs = @('commit-tree', $Tree, '-p', $Context.Head, '-m', $FinalMessage)
+    if ($Sign) { $CommitArgs += '-S' }
+    $Commit = (Invoke-SkillCommand git $CommitArgs).Trim()
     $Receipt = [pscustomobject]@{
         Status = 'Committed'; Repository = $Context.Repository; Branch = $ExpectedBranch; Head = $Context.Head
-        Commit = (Invoke-SkillCommand git @('rev-parse', 'HEAD')).Trim(); Tree = $Tree
+        Commit = $Commit; Tree = $Tree
         PushUrl = $PushUrl; IssueNumber = $ResolvedIssue; TaskFiles = $TaskFiles; Message = $FinalMessage
+        Base = $Base; ReviewedFingerprint = $ReviewedFingerprint
     }
-    Assert-VerifiedCommit $Receipt
+    Assert-VerifiedCommit $Receipt -BeforeUpdate
+    $null = Invoke-SkillCommand git @('update-ref', '-m', 'commit: approved publication', "refs/heads/$ExpectedBranch", $Commit, $Context.Head)
+    Assert-CurrentHead $Commit
     return $Receipt
 }
 finally {

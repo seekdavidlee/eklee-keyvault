@@ -120,10 +120,13 @@ if ($MyInvocation.InvocationName -ne '.') {
             if ($ResolvedIssue -and $Routing.Base -clike 'release/*') { "Refs #$ResolvedIssue" }
             foreach ($Number in ($CompletedIssues | Sort-Object -Unique)) { "Closes #$Number" }
         )
-        $BodyLines = $Body -split '\r?\n'
-        $MissingLinks = @($IssueLinks | Where-Object { $_ -cnotin $BodyLines })
-        if ($MissingLinks.Count) {
-            $Body = ($MissingLinks -join "`n") + "`n`n" + $Body
+        if ($IssueLinks.Count) {
+            $LinkBlock = $IssueLinks -join "`n"
+            $NormalizedBody = $Body -replace "`r`n", "`n"
+            if ($NormalizedBody.TrimEnd("`n") -cne $LinkBlock -and
+                -not $NormalizedBody.StartsWith("$LinkBlock`n`n", [StringComparison]::Ordinal)) {
+                $Body = "$LinkBlock`n`n$Body"
+            }
         }
         $Matches = @(Get-SourcePullRequests -Context $Context)
         if ($Matches.Count -gt 1 -or

@@ -91,9 +91,10 @@ publication.
 ## Publication And Outputs
 
 Make a final read-only documentation gap check. If updates are needed, repeat
-affected validation and review before publication. Use [commit-and-push](../commit-and-push/SKILL.md) with the
-reviewed working files and verified `IssueNumber` for the separately approved
-commit and push. Then hand the captured base, passing review fingerprint,
+affected validation and review before publication. Use
+[commit-and-push](../commit-and-push/SKILL.md) with the reviewed working files,
+verified `IssueNumber`, captured `Base`, and passing `ReviewedFingerprint` for
+the separately approved commit and push. Then hand the captured base, passing review fingerprint,
 same `TaskFiles`, and verified `IssueNumber` to
 [create-pull-request](../create-pull-request/SKILL.md) for preview and PR
 approval. Use

@@ -571,6 +571,20 @@ if ($MyInvocation.InvocationName -ne '.') {
             Assert-Equal (& $PrScript @ReleasePrArguments -WhatIf).Body 'fixture' 'release PR does not infer issue completion'
             $ReleasePreview = & $PrScript @ReleasePrArguments -CompletedIssues 79,78,79 -WhatIf
             Assert-Equal $ReleasePreview.Body "Closes #78`nCloses #79`n`nfixture" 'release PR formats distinct completed issues'
+            $ExampleBody = Join-Path $Fixture 'pr-example.md'
+            try {
+                $FencedExample = '```text' + "`nCloses #78`n" + '```'
+                Set-Content -LiteralPath $ExampleBody -Value $FencedExample -NoNewline
+                $ExampleArguments = $ReleasePrArguments.Clone()
+                $ExampleArguments.BodyFile = $ExampleBody
+                $ExampleArguments.TaskFiles = @('LICENSE')
+                $ExampleArguments.ReviewedFingerprint = (& $SnapshotScript -RepoRoot $Fixture -Base main -TaskFiles LICENSE).Snapshot.Fingerprint
+                $ExamplePreview = & $PrScript @ExampleArguments -CompletedIssues 78 -WhatIf
+                Assert-Equal $ExamplePreview.Body "Closes #78`n`n$FencedExample" 'release PR puts closing links outside fenced examples'
+                Set-Content -LiteralPath $ExampleBody -Value $ExamplePreview.Body -NoNewline
+                Assert-Equal (& $PrScript @ExampleArguments -CompletedIssues 78 -WhatIf).Body $ExamplePreview.Body 'preview does not duplicate its issue link block'
+            }
+            finally { Remove-Item -LiteralPath $ExampleBody }
             $SkillTestState.ResolutionPr = New-TestPullRequest
             $SkillTestState.ResolutionPr.head.ref = $SkillTestState.Branch
             $SkillTestState.ResolutionPr.base.ref = 'main'

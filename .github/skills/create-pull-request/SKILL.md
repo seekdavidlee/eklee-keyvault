@@ -38,7 +38,10 @@ $Route = & $Runner -Action Resolve
 ```
 
 Confirm routing before review. Use [commit-and-push](../commit-and-push/SKILL.md)
-to publish the reviewed content with separate approvals. For a release PR:
+with the resolved base and review fingerprint to publish the reviewed content
+with separate approvals. The preview places generated issue links before the
+draft body so they remain active even if the body contains code examples.
+For a release PR:
 
 ```powershell
 $Arguments = @{
