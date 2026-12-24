@@ -13,8 +13,66 @@ permissions:
   pull-requests: read
 
 jobs:
+  select-ci:
+    name: Select CI scope
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PROMOTION_BRANCH: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}
+    outputs:
+      run-ci: ${{ steps.scope.outputs.run-ci }}
+    steps:
+      - uses: actions/checkout@v7
+        if: env.PROMOTION_BRANCH != 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: scope
+        name: Check for application build inputs
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$PROMOTION_BRANCH" == true ]]; then
+            echo 'run-ci=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          base="$BEFORE_SHA"
+          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
+            first_commit=$(jq -r '.commits[0].id // empty' "$GITHUB_EVENT_PATH")
+            base="${first_commit:+$first_commit^}"
+          fi
+
+          if [[ -z "$base" ]] || ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+            echo '::notice::Push comparison base is unavailable; running full CI.'
+            echo 'run-ci=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git diff --quiet "$base" "$GITHUB_SHA" -- \
+            Eklee.KeyVault.Api Eklee.KeyVault.Api.Tests Eklee.KeyVault.UI Eklee.KeyVault.sln \
+            Directory.Packages.props global.json Dockerfile .dockerignore docker-entrypoint.sh \
+            .github/workflows/cicd.yml .github/scripts/resolve-container-app-name.sh \
+            .github/scripts/resolve-image-tag.sh ':(glob,exclude)**/*.md'; then
+            echo 'run-ci=false' >> "$GITHUB_OUTPUT"
+          else
+            result=$?
+            if [[ "$result" != 1 ]]; then
+              echo '::error::Could not compare push build inputs.'
+              exit "$result"
+            fi
+            echo 'run-ci=true' >> "$GITHUB_OUTPUT"
+          fi
+
   setup:
     name: Resolve Container App Name
+    needs: select-ci
+    if: needs.select-ci.outputs.run-ci == 'true'
     runs-on: ubuntu-latest
     environment: dev
     steps:
@@ -54,6 +112,8 @@ jobs:
 
   test-dotnet:
     name: Test .NET Build
+    needs: select-ci
+    if: needs.select-ci.outputs.run-ci == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -75,6 +135,8 @@ jobs:
 
   test-npm:
     name: Test npm Build
+    needs: select-ci
+    if: needs.select-ci.outputs.run-ci == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -106,7 +168,6 @@ jobs:
   build-and-push:
     name: Build and Push Docker Image
     needs: [test-dotnet, test-npm]
-    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.image-digest.outputs.image }}
@@ -220,7 +281,6 @@ jobs:
   deploy:
     name: Deploy to Azure Container Apps
     needs: [setup, build-and-push]
-    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     environment: dev
     concurrency:

@@ -111,9 +111,12 @@ than a branch tag.
    under the bare semantic tag. It does not rebuild the image. Cleanup then
    removes the release candidate only if its package version is safe to delete.
 
-CI runs on branch pushes, including documentation-only pushes, so path filters
-cannot skip a release head or merge. An unrelated push to `main` does not
-publish a semantic release.
+Full CI runs on every push to `main` or `release/*`, including documentation-only
+pushes, so a release head or merge cannot miss validation. On work branches, CI
+checks the changed files first and skips the build, deployment, and hosted tests
+when no application build input changed. If the push comparison base is
+unavailable, it runs full CI. An unrelated push to `main` does not publish a
+semantic release.
 
 ### Required checks on `main`
 
@@ -138,9 +141,9 @@ these check names unique across workflows.
 The push workflow reports `release/head-ci` on the pushed SHA. Missing, queued,
 failed, or canceled CI does not pass, and a result on an older SHA does not
 carry forward. The PR updates when push CI completes; rerun failed CI on the
-same head or push a new commit to retry without reopening the PR. Keep push CI
-free of path filters. If the head commit suppressed Actions with `[skip ci]`,
-push a new commit without the skip directive.
+same head or push a new commit to retry without reopening the PR. Keep release
+and `main` pushes exempt from the work-branch path filter. If the head commit
+suppressed Actions with `[skip ci]`, push a new commit without the skip directive.
 
 The live `main branch` ruleset had no required status checks when issue #77 was
 implemented. A maintainer still needs to enable both checks and confirm on a
