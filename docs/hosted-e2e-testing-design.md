@@ -128,9 +128,11 @@ network access to that environment.
 5. Acquire an application token for `api://<dev-api-client-id>/.default`.
 6. Run the authenticated Playwright browser test against the configured HTTPS URL
   and upload a report that does not contain bearer tokens.
-7. When the successful `main` deployment SHA is the merge commit of a
-  `release/MAJOR.MINOR.PATCH` pull request, promote the exact merge SHA to a
-  semantic image tag, Git tag, and GitHub Release.
+7. For a `main` release merge, check the UI's semantic version in Playwright and
+  record the deployed digest after the suite passes. Release promotion then
+  publishes that attempt's exact digest under the semantic GHCR tag and creates
+  the Git tag and GitHub Release. See the
+  [release lifecycle](github-branch-image-versioning-design.md#release-lifecycle).
 
 ## Browser Test Boundary
 

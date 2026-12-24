@@ -98,13 +98,74 @@ than a branch tag.
 3. A `release/<version>` branch is created when release stabilization begins.
 4. GitHub Actions builds the release candidate and updates `release-<version>`.
 5. Fixes merged into the release branch rebuild and overwrite that candidate tag.
-6. The release branch is merged into `main`.
-7. Release automation creates the bare version tag, such as `1.2.3`, and publishes
-   the final image tag.
-8. The merged release branch is deleted.
+   The release branch head must pass push CI before promotion to `main`.
+6. When a same-repository `release/MAJOR.MINOR.PATCH` pull request merges into
+   `main`, CI passes the bare version and merge SHA to the Docker build. The UI
+   and API use that build's release metadata.
+7. CI deploys the pushed digest to the permanent main/dev app and runs hosted
+   Playwright. Only after the tests pass does it upload the digest record for
+   that run and attempt. The attempt's `run-<id>-<attempt>` tag keeps the manifest
+   reachable; promotion does not resolve that tag, `latest`, or the candidate.
+8. After successful CI, promotion reads that attempt's validated digest, creates
+   the Git tag and GitHub Release, and publishes the original GHCR manifest bytes
+   under the bare semantic tag. It does not rebuild the image. Cleanup then
+   removes the release candidate only if its package version is safe to delete.
 
-The release version should follow the existing `MAJOR.MINOR.PATCH` convention. A
-release tag is created once and must continue to identify the same source commit.
+Full CI runs on every push to `main` or `release/*`, including documentation-only
+pushes, so a release head or merge cannot miss validation. On work branches, CI
+checks the changed files first and skips the build, deployment, and hosted tests
+when no application build input changed. If the push comparison base is
+unavailable, it runs full CI. An unrelated push to `main` does not publish a
+semantic release.
+
+### Required checks on `main`
+
+In **Settings > Rules > Rulesets**, edit the active `main branch` ruleset.
+Keep its default-branch target and pull request requirement. Enable
+**Require status checks to pass** and add both checks from **GitHub Actions**:
+
+| Required check | What it verifies |
+| --- | --- |
+| `release/promotion-policy` | The PR targets `main` from a same-repository `release/MAJOR.MINOR.PATCH` branch. Leading zeroes, `v` prefixes, and suffixes are rejected. |
+| `release/head-ci` | Push CI on the current release head passed setup, .NET and npm checks, image build and push, deployment, and hosted Playwright. |
+
+Add these requirements only for `main`, not for work-branch PRs into release
+branches. The PR policy reads branch metadata without checking out PR code, so
+the updated policy must be on `main` before enabling enforcement. GitHub may
+require a recent successful run before a check appears in the picker. After
+rollout, let a release branch containing the updated push workflow pass CI and
+open a release PR to `main` before configuring the checks. Confirm both appear
+as required in the PR and that their expected source is GitHub Actions. Keep
+these check names unique across workflows.
+
+The push workflow reports `release/head-ci` on the pushed SHA. Missing, queued,
+failed, or canceled CI does not pass, and a result on an older SHA does not
+carry forward. The PR updates when push CI completes; rerun failed CI on the
+same head or push a new commit to retry without reopening the PR. Keep release
+and `main` pushes exempt from the work-branch path filter. If the head commit
+suppressed Actions with `[skip ci]`, push a new commit without the skip directive.
+
+The live `main branch` ruleset had no required status checks when issue #77 was
+implemented. A maintainer still needs to enable both checks and confirm on a
+live release PR that merging is blocked while CI is pending and unblocked after
+it succeeds. Post-merge publication still requires successful CI on `main`.
+
+### Retrying promotion
+
+Rerun the failed promotion job against the original successful CI attempt when
+possible. The validated digest record is retained for 30 days. If the record is
+unavailable, rerunning only failed CI jobs can leave the new attempt without a
+record. Rerun **all** CI jobs for an unpublished release to repeat deployment and
+validation and create a new record. Promotion never falls back to another
+attempt or an image tag.
+
+An existing Git tag or GitHub Release must identify the same merge SHA; an
+existing semantic GHCR tag must also identify the exact validated digest. A retry
+with matching identities completes missing steps. If a published GitHub Release
+has lost its semantic GHCR tag, promotion stops rather than guessing its original
+digest. A rebuild may produce a
+different digest even for the same SHA. Do not republish a version to replace its
+image; use a new version instead.
 
 ## Branch cleanup automation
 
@@ -121,12 +182,8 @@ The workflow will delete:
 * A normal source branch after it is merged into a release branch.
 * A `release/<version>` branch after it is merged into `main`.
 
-The repository must enforce this promotion flow with the required
-`release/promotion-policy` pull request check: only a same-repository `release/*`
-branch may target `main`. The check prevents direct development-branch merges
-from deploying to the production environment and from bypassing the documented
-cleanup lifecycle. Branch rules remain a GitHub repository configuration
-concern, so this check must be required by the `main` ruleset.
+The [required checks on `main`](#required-checks-on-main) prevent direct
+development-branch merges from bypassing the release and cleanup lifecycle.
 
 For each accepted merge, the cleanup workflow also deletes the corresponding
 temporary Azure Container App and matching mutable GHCR image version:
@@ -135,9 +192,17 @@ temporary Azure Container App and matching mutable GHCR image version:
 * `release-<normalized-version>-<12-char-ref-hash>` for a release branch.
 
 The workflow uses the GitHub package API with `packages: write` and matches the
-exact image tag. It does not select `latest`, commit-SHA tags, or semantic
-release tags for merge cleanup. Missing apps and image tags are treated as
-already-clean.
+exact image tag and the merged branch head SHA. Because deletion removes the
+whole package version, cleanup skips versions with any other tag. This preserves
+newer branch builds, semantic tags, and run-specific manifests. Promotion and
+cleanup serialize their package operations. As before, candidate images are
+temporary: an app still pinned to a retired candidate may need redeployment
+before it can pull a replacement replica.
+
+Restrict GHCR package write access to trusted maintainers and repository
+automation. GHCR permits authorized writers to replace tags; workflow checks and
+serialization govern this automation, not external package writers. Use the
+validated digest when you need a pin that cannot change.
 
 The cleanup action will use narrowly scoped repository write permission and will not
 delete a branch when the pull request was closed without merging.
@@ -149,10 +214,9 @@ Mutable aliases can be overwritten by design:
 * Development branch tags follow the latest successful commit on the branch.
 * `release-<version>` follows the latest successful commit on the release branch.
 
-Semantic version tags are different. A workflow rerun for the same source commit
-may be treated as idempotent, but a workflow must fail if the version already
-points to a different commit. A corrected release should use a new patch version
-instead of silently changing an existing release.
+Semantic version tags are different. A workflow rerun is idempotent only for
+the same source commit and image digest. A corrected release should use a new
+patch version instead of silently changing an existing release.
 
 This policy keeps branch testing convenient without weakening the meaning of a
 published release.

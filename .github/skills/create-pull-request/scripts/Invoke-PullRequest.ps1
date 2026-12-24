@@ -8,6 +8,8 @@
     Resolve only fetches and resolves routing. Preview and Create require
     published reviewed content, check all open PRs for the source, and reject
     ambiguous or differently targeted PRs. No action commits or pushes.
+    For issue work, Preview and Create check each non-merge commit in the
+    source-only range for the issue's standalone Refs line.
 .PARAMETER Action
     Resolve (default), Preview, or Create. Create supports WhatIf and Confirm.
 .PARAMETER Base
@@ -15,7 +17,8 @@
 .PARAMETER Title
     Approved PR title; required for Preview and Create.
 .PARAMETER BodyFile
-    Approved non-empty Markdown body; required for Preview and Create.
+    Non-empty Markdown body; required for Preview and Create. Preview shows
+    the final body including generated issue links. Approve that before Create.
 .PARAMETER ReviewedFingerprint
     Fingerprint from passing local review; required for Preview and Create.
 .PARAMETER TaskFiles
@@ -23,6 +26,11 @@
 .PARAMETER IssueNumber
     Issue associated with every non-merge source commit. Inferred from issue
     branches when omitted; an explicit value must match the branch issue.
+    Adds a Refs line to the body for PRs targeting a release branch.
+.PARAMETER CompletedIssues
+    Verified completed issue numbers for a release/* PR into main. Adds one
+    Closes line per distinct issue. The caller verifies completion; the script
+    never infers it from commits or PR text.
 .PARAMETER RepoRoot
     Repository checkout; defaults to this script's repository.
 .OUTPUTS
@@ -43,6 +51,7 @@ param(
     [string]$ReviewedFingerprint,
     [string[]]$TaskFiles,
     [ValidateRange(1, [int]::MaxValue)][int]$IssueNumber,
+    [ValidateRange(1, [int]::MaxValue)][int[]]$CompletedIssues,
     [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../../..')).Path
 )
 
@@ -63,6 +72,7 @@ function Get-SourcePullRequests {
 
 if ($MyInvocation.InvocationName -ne '.') {
     Push-Location $RepoRoot
+    $TemporaryBody = $null
     try {
         $Context = Get-SkillContext
         $Routing = Get-SkillRouting -Source $Context.Source -Base $Base
@@ -72,9 +82,15 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         if ([string]::IsNullOrWhiteSpace($Title) -or
             [string]::IsNullOrWhiteSpace($ReviewedFingerprint) -or
-            -not $BodyFile -or -not (Test-Path -LiteralPath $BodyFile -PathType Leaf) -or
-            [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $BodyFile -Raw))) {
+            -not $BodyFile -or -not (Test-Path -LiteralPath $BodyFile -PathType Leaf)) {
             throw 'Preview/Create require a title, non-empty body file, and passing review fingerprint.'
+        }
+        $Body = Get-Content -LiteralPath $BodyFile -Raw
+        if ([string]::IsNullOrWhiteSpace($Body)) {
+            throw 'The PR body file must not be empty.'
+        }
+        if ($CompletedIssues.Count -and ($Context.Source -cnotlike 'release/*' -or $Routing.Base -cne 'main')) {
+            throw 'CompletedIssues is only supported for a release/* PR into main.'
         }
         $Snapshot = Get-SkillSnapshot -Context $Context -Base $Routing.Base -TaskFiles $TaskFiles
         if ($Snapshot.Fingerprint -cne $ReviewedFingerprint) {
@@ -100,6 +116,18 @@ if ($MyInvocation.InvocationName -ne '.') {
                 catch { throw "Commit ${CommitSha}: $($_.Exception.Message) Stop; do not rewrite history without approval." }
             }
         }
+        $IssueLinks = @(
+            if ($ResolvedIssue -and $Routing.Base -clike 'release/*') { "Refs #$ResolvedIssue" }
+            foreach ($Number in ($CompletedIssues | Sort-Object -Unique)) { "Closes #$Number" }
+        )
+        if ($IssueLinks.Count) {
+            $LinkBlock = $IssueLinks -join "`n"
+            $NormalizedBody = $Body -replace "`r`n", "`n"
+            if ($NormalizedBody.TrimEnd("`n") -cne $LinkBlock -and
+                -not $NormalizedBody.StartsWith("$LinkBlock`n`n", [StringComparison]::Ordinal)) {
+                $Body = "$LinkBlock`n`n$Body"
+            }
+        }
         $Matches = @(Get-SourcePullRequests -Context $Context)
         if ($Matches.Count -gt 1 -or
             ($Matches.Count -eq 1 -and $Matches[0].base.ref -cne $Routing.Base)) {
@@ -113,17 +141,18 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($Matches.Count -eq 1) {
             $PullRequest = Get-SkillPullRequest $Context.Repository $Matches[0].number
             Assert-SkillPullRequest $PullRequest $Context.Repository $Context.Source $Routing.Base $Published
-            if ($PullRequest.title -cne $Title -or
-                $PullRequest.body -cne (Get-Content -LiteralPath $BodyFile -Raw)) {
+            if ($PullRequest.title -cne $Title -or $PullRequest.body -cne $Body) {
                 throw 'Existing PR title/body differ from approved content. Obtain approval before updating or reusing its description.'
             }
             $Status = 'Reused'
         }
         elseif ($Action -eq 'Create' -and
             $PSCmdlet.ShouldProcess($Context.Repository, "Create PR $($Context.Source) -> $($Routing.Base)")) {
+            $TemporaryBody = [IO.Path]::GetTempFileName()
+            [IO.File]::WriteAllText($TemporaryBody, $Body)
             $Created = Invoke-SkillCommand gh @(
                 'pr', 'create', '--repo', $Context.Repository, '--head', $Context.Source,
-                '--base', $Routing.Base, '--title', $Title, '--body-file', $BodyFile
+                '--base', $Routing.Base, '--title', $Title, '--body-file', $TemporaryBody
             )
             $Url = ($Created -split "`n" | Select-Object -Last 1).Trim()
             $Prefix = [regex]::Escape("$($Context.RepositoryUrl)/pull/")
@@ -137,12 +166,13 @@ if ($MyInvocation.InvocationName -ne '.') {
         return [pscustomobject]@{
             Status = $Status; Repository = $Context.Repository; Source = $Context.Source
             Base = $Routing.Base; Head = $Published; Routing = $Routing
-            Title = $Title; Body = Get-Content -LiteralPath $BodyFile -Raw
+            Title = $Title; Body = $Body
             PullRequest = $PullRequest; Fingerprint = $Snapshot.Fingerprint
             IssueNumber = $ResolvedIssue
         }
     }
     finally {
         Pop-Location
+        if ($TemporaryBody) { [IO.File]::Delete($TemporaryBody) }
     }
 }

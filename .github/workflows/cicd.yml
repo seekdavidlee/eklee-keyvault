@@ -2,20 +2,9 @@ name: CI/CD
 
 on:
   push:
+    # Release heads and merges need CI even for documentation-only changes.
     branches:
       - '**'
-    paths:
-      - 'Eklee.KeyVault.Api/**'
-      - 'Eklee.KeyVault.Api.Tests/**'
-      - 'Eklee.KeyVault.UI/**'
-      - 'Eklee.KeyVault.sln'
-      - 'Dockerfile'
-      - '.dockerignore'
-      - 'docker-entrypoint.sh'
-      - '.github/workflows/cicd.yml'
-      - '.github/scripts/resolve-container-app-name.sh'
-      - '.github/scripts/resolve-image-tag.sh'
-      - '!**.md'
 
 permissions:
   id-token: write
@@ -24,8 +13,66 @@ permissions:
   pull-requests: read
 
 jobs:
+  select-ci:
+    name: Select CI scope
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PROMOTION_BRANCH: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}
+    outputs:
+      run-ci: ${{ steps.scope.outputs.run-ci }}
+    steps:
+      - uses: actions/checkout@v7
+        if: env.PROMOTION_BRANCH != 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: scope
+        name: Check for application build inputs
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$PROMOTION_BRANCH" == true ]]; then
+            echo 'run-ci=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          base="$BEFORE_SHA"
+          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
+            first_commit=$(jq -r '.commits[0].id // empty' "$GITHUB_EVENT_PATH")
+            base="${first_commit:+$first_commit^}"
+          fi
+
+          if [[ -z "$base" ]] || ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+            echo '::notice::Push comparison base is unavailable; running full CI.'
+            echo 'run-ci=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git diff --quiet "$base" "$GITHUB_SHA" -- \
+            Eklee.KeyVault.Api Eklee.KeyVault.Api.Tests Eklee.KeyVault.UI Eklee.KeyVault.sln \
+            Directory.Packages.props global.json Dockerfile .dockerignore docker-entrypoint.sh \
+            .github/workflows/cicd.yml .github/scripts/resolve-container-app-name.sh \
+            .github/scripts/resolve-image-tag.sh ':(glob,exclude)**/*.md'; then
+            echo 'run-ci=false' >> "$GITHUB_OUTPUT"
+          else
+            result=$?
+            if [[ "$result" != 1 ]]; then
+              echo '::error::Could not compare push build inputs.'
+              exit "$result"
+            fi
+            echo 'run-ci=true' >> "$GITHUB_OUTPUT"
+          fi
+
   setup:
     name: Resolve Container App Name
+    needs: select-ci
+    if: needs.select-ci.outputs.run-ci == 'true'
     runs-on: ubuntu-latest
     environment: dev
     steps:
@@ -65,6 +112,8 @@ jobs:
 
   test-dotnet:
     name: Test .NET Build
+    needs: select-ci
+    if: needs.select-ci.outputs.run-ci == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -73,8 +122,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
-          dotnet-quality: 'preview'
+          global-json-file: global.json
 
       - name: Restore dependencies
         run: dotnet restore Eklee.KeyVault.sln
@@ -87,6 +135,8 @@ jobs:
 
   test-npm:
     name: Test npm Build
+    needs: select-ci
+    if: needs.select-ci.outputs.run-ci == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -118,14 +168,21 @@ jobs:
   build-and-push:
     name: Build and Push Docker Image
     needs: [test-dotnet, test-npm]
-    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.image-digest.outputs.image }}
-    
+      version: ${{ steps.main-release.outputs.version }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Resolve main release version
+        id: main-release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/resolve-release-merge.sh "$GITHUB_SHA"
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v4
@@ -145,7 +202,7 @@ jobs:
           TAG=$(REF_NAME="$REF_NAME" bash .github/scripts/resolve-image-tag.sh)
           COMMIT_TAG="sha-${GITHUB_SHA}"
           echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "repository=ghcr.io/${{ github.repository }}" >> $GITHUB_OUTPUT
+          echo "repository=ghcr.io/${GITHUB_REPOSITORY,,}" >> $GITHUB_OUTPUT
           echo "image_tag=$TAG" >> $GITHUB_OUTPUT
           echo "commit_tag=$COMMIT_TAG" >> $GITHUB_OUTPUT
 
@@ -165,7 +222,7 @@ jobs:
 
       - name: Build Docker image
         env:
-          RELEASE_VERSION: ${{ steps.image-tag.outputs.release_version }}
+          RELEASE_VERSION: ${{ steps.main-release.outputs.version || steps.image-tag.outputs.release_version }}
           SOURCE_REVISION_ID: ${{ github.sha }}
         run: |
           build_args=(--build-arg "SOURCE_REVISION_ID=$SOURCE_REVISION_ID")
@@ -179,28 +236,44 @@ jobs:
 
       - name: Push Docker image to GHCR
         id: image-digest
+        env:
+          REPOSITORY: ${{ steps.image-tag.outputs.repository }}
+          IMAGE_TAG: ${{ steps.image-tag.outputs.image_tag }}
+          COMMIT_TAG: ${{ steps.image-tag.outputs.commit_tag }}
+          RELEASE_VERSION: ${{ steps.main-release.outputs.version }}
         run: |
-          docker push ${{ steps.image-tag.outputs.repository }}:${{ steps.image-tag.outputs.image_tag }}
-          docker tag ${{ steps.image-tag.outputs.repository }}:${{ steps.image-tag.outputs.image_tag }} \
-            ${{ steps.image-tag.outputs.repository }}:${{ steps.image-tag.outputs.commit_tag }}
-          docker push ${{ steps.image-tag.outputs.repository }}:${{ steps.image-tag.outputs.commit_tag }}
-          digest=$(docker buildx imagetools inspect \
-            ${{ steps.image-tag.outputs.repository }}:${{ steps.image-tag.outputs.commit_tag }} \
-              --format '{{.Manifest.Digest}}')
-          echo "image=${{ steps.image-tag.outputs.repository }}@$digest" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          docker push "$REPOSITORY:$IMAGE_TAG"
+          docker tag "$REPOSITORY:$IMAGE_TAG" "$REPOSITORY:$COMMIT_TAG"
+          push_tag="$COMMIT_TAG"
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            docker push "$REPOSITORY:$COMMIT_TAG"
+            # Keep each release attempt's manifest reachable even after a rerun.
+            push_tag="run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            docker tag "$REPOSITORY:$IMAGE_TAG" "$REPOSITORY:$push_tag"
+          fi
+          push_result=$(docker push "$REPOSITORY:$push_tag")
+          printf '%s\n' "$push_result"
+          digest=$(awk -v tag="$push_tag:" '$1 == tag && $2 == "digest:" { print $3 }' <<< "$push_result")
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo '::error::Push did not report an immutable image digest.'
+            exit 1
+          fi
+          echo "image=$REPOSITORY@$digest" >> "$GITHUB_OUTPUT"
 
       - name: Tag and push additional tags
         if: github.ref == 'refs/heads/main'
         run: |
           # Retain an immutable companion tag for the mutable latest tag.
-          docker tag ${{ steps.image-tag.outputs.repository }}:${{ steps.image-tag.outputs.image_tag }} \
-            ghcr.io/${{ github.repository }}:${GITHUB_SHA::8}
-          docker push ghcr.io/${{ github.repository }}:${GITHUB_SHA::8}
+          docker tag "$REPOSITORY:latest" "$REPOSITORY:${GITHUB_SHA::8}"
+          docker push "$REPOSITORY:${GITHUB_SHA::8}"
+        env:
+          REPOSITORY: ${{ steps.image-tag.outputs.repository }}
 
       - name: Output image details
         run: |
           echo "✅ Successfully built and pushed image:"
-          echo "   ${{ steps.image-tag.outputs.image }}"
+          echo "   ${{ steps.image-digest.outputs.image }}"
           if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
             echo "   ghcr.io/${{ github.repository }}:${GITHUB_SHA::8}"
           fi
@@ -208,7 +281,6 @@ jobs:
   deploy:
     name: Deploy to Azure Container Apps
     needs: [setup, build-and-push]
-    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     environment: dev
     concurrency:
@@ -386,6 +458,7 @@ jobs:
           E2E_CLIENT_ID: ${{ vars.VITE_AZURE_AD_CLIENT_ID }}
           E2E_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           E2E_ACCESS_TOKEN: ${{ steps.token.outputs.access_token }}
+          E2E_APP_VERSION: ${{ needs.build-and-push.outputs.version }}
           PLAYWRIGHT_JSON_OUTPUT_NAME: playwright-results.json
         run: |
           node --input-type=module <<'NODE'
@@ -417,13 +490,67 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           npx playwright test --reporter=html,list,json
 
+      - name: Record validated release digest
+        if: needs.build-and-push.outputs.version != ''
+        env:
+          IMAGE: ${{ needs.build-and-push.outputs.image }}
+          VERSION: ${{ needs.build-and-push.outputs.version }}
+        run: |
+          jq -n --arg image "$IMAGE" --arg version "$VERSION" --arg sha "$GITHUB_SHA" \
+            --arg run_id "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '{image: $image, version: $version, sha: $sha, run_id: $run_id, attempt: $attempt}' \
+            > "$RUNNER_TEMP/validated-image.json"
+
+      - name: Upload validated release digest
+        if: needs.build-and-push.outputs.version != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: validated-release-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/validated-image.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload Playwright results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: hosted-playwright-results-${{ needs.setup.outputs.target }}-${{ github.run_id }}
+          name: hosted-playwright-results-${{ needs.setup.outputs.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             Eklee.KeyVault.UI/playwright-report/
             Eklee.KeyVault.UI/test-results/
             Eklee.KeyVault.UI/playwright-results.json
           retention-days: 7
+
+  release-head-ci:
+    # A skipped job counts as passing, so use a different name outside release pushes.
+    name: ${{ needs.setup.outputs.target == 'release' && 'release/head-ci' || 'Release head CI (not applicable)' }}
+    needs: [setup, test-dotnet, test-npm, build-and-push, deploy]
+    if: ${{ always() && needs.setup.outputs.target == 'release' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every CI job to succeed
+        env:
+          SETUP_RESULT: ${{ needs.setup.result }}
+          DOTNET_RESULT: ${{ needs.test-dotnet.result }}
+          NPM_RESULT: ${{ needs.test-npm.result }}
+          IMAGE_RESULT: ${{ needs.build-and-push.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$SETUP_RESULT" != success || "$DOTNET_RESULT" != success || "$NPM_RESULT" != success ||
+            "$IMAGE_RESULT" != success || "$DEPLOY_RESULT" != success ]]; then
+            echo "::error::The release head requires successful push CI."
+            printf 'Setup: %s; .NET: %s; npm: %s; image: %s; deploy and E2E: %s\n' \
+              "$SETUP_RESULT" "$DOTNET_RESULT" "$NPM_RESULT" "$IMAGE_RESULT" "$DEPLOY_RESULT"
+            exit 1
+          fi
+
+      - name: Reject a canceled workflow
+        if: ${{ cancelled() }}
+        shell: bash
+        run: |
+          echo "::error::The release head CI workflow was canceled."
+          exit 1

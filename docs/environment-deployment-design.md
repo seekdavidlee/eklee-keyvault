@@ -100,20 +100,12 @@ The shared environment does not by itself create a promotion gate.
 ### Customer-Managed Production
 
 A push to `main` builds and publishes the mutable `latest` GHCR image plus a
-short commit-SHA tag. It does not select a GitHub Environment, authenticate to
-Azure, or deploy a Container App. The customer deployment script is responsible
-for selecting the production credentials, infrastructure, and image reference.
+short commit-SHA tag. CI deploys and runs hosted Playwright on the maintainer's
+main/dev app. The customer deployment script is responsible for selecting the
+production credentials, infrastructure, and image reference.
 
-The deployment workflow does not run hosted Playwright for `main`. Customer
-production deployment and hosted validation are separate concerns under this
-design.
-
-Customer deployments should use the short SHA tag or an image digest instead of
-the mutable `latest` tag. A release deployment creates a dedicated release
-Container App rather than updating a branch app. The public-release design
-proposes moving stable GHCR `latest` ownership to the tag-triggered release
-workflow; that proposal does not change the temporary release-app cleanup
-contract.
+Customer deployments should use a published semantic tag or the validated image
+digest instead of the mutable `latest` tag.
 
 ### Customer Deployments
 
@@ -161,15 +153,15 @@ run does not verify an already-open session across two deployments.
 
 The [`cicd.yml`](../.github/workflows/cicd.yml) `setup` job derives a Container
 App name. The image build and publication job has no GitHub Environment. The
-Azure deployment job runs only for non-`main` branches and uses `dev`:
+Azure deployment job uses `dev`:
 
 | CI concern | Non-`main` behavior | `main` behavior |
 | ----------------------- | --------------------------------------------------- | ----------------------------------------------------------------- |
-| Hosted E2E tests | Separate workflow, automatic after successful `CI/CD` runs for `release/**` or same-repository `release/**` PR merges into `main` | Not run by this workflow |
+| Hosted E2E tests | Run against the permanent release or branch app | Run against the permanent main/dev app |
 | GHCR image tag | `branch-<normalized-branch>-<12-char-ref-hash>` or `release-<normalized-version>-<12-char-ref-hash>` | `latest` plus short commit SHA |
 | GHCR image publication | Current workflow publishes the branch or release tag | Current workflow publishes `latest` and short commit SHA |
-| Container Apps deployment | Creates a dedicated app per branch and reuses the existing `dev` managed identity | Not performed by CI |
-| Merge cleanup | Deletes the branch app and matching `branch-<normalized-branch>-<12-char-ref-hash>` GHCR image after its branch is merged | Deletes the release app and matching `release-<normalized-version>-<12-char-ref-hash>` GHCR image after the release is merged into `main` |
+| Container Apps deployment | Updates the permanent release or branch app by digest | Updates the permanent main/dev app by digest |
+| Merge cleanup | Removes eligible branch GHCR package versions after merge | Removes eligible release candidate package versions after promotion |
 
 The deployment job discovers the target resources from the `dev` environment's
 `RESOURCE_GROUP` and deploys the image to Azure Container Apps. CI derives the
@@ -244,40 +236,26 @@ controls:
 
 ## Release Interaction
 
-A GitHub Release identifies a public, versioned artifact. An Azure deployment
-selects infrastructure and runtime configuration. They are separate controls,
-and a release deployment may create a temporary release Container App for
-validation without making that app a permanent production resource.
-
-The [release versioning design](release-versioning-design.md) specifies a
-tag-triggered workflow for semantic GHCR images and GitHub Releases. If the
-release workflow creates a validation Container App, it must reuse the existing
-managed identity for the selected environment and remove the app when the
-release is merged into `main`. The workflow must not implicitly convert that
-temporary app into the long-lived production deployment. Conversely, a `main`
-push publishes a main image but does not create a semantic GitHub Release or
-deploy Azure resources.
+A GitHub Release identifies a public, versioned artifact. Azure deployment
+selects infrastructure and runtime configuration. CI deploys to the maintainer's
+permanent main/dev app for validation, not to customer production. After a
+successful release-merge CI run, promotion publishes the exact deployed digest.
+See the [release lifecycle](github-branch-image-versioning-design.md#release-lifecycle).
 
 ```mermaid
 flowchart LR
-    M["Push to main"] --> C["CI publishes latest and short SHA"]
-  C --> G["Customer script deploys production app"]
-  B["Push to other branch"] --> D["CI selects dev"]
-  D --> P["Create dedicated branch app"]
-  P -. "Branch merged" .-> X["Cleanup action deletes branch app"]
-  T["Release deployment"] --> R["Create dedicated release app"]
-  R --> V["Publish GHCR and GitHub Release"]
-  R -. "Release merged into main" .-> Y["Cleanup action deletes release app"]
+  M["Release merge into main"] --> C["CI builds, deploys, and validates by digest"]
+  C --> V["Promotion publishes the same digest and GitHub Release"]
+  V --> G["Customers deploy by semantic tag or digest"]
 ```
 
 ## Operational Guidance
 
-Pushes matching the CI/CD path filters update a permanent Container App by
+Branch pushes update a permanent Container App by
 immutable digest, then run hosted E2E under a target-scoped FIFO queue. `main`
 uses the main/dev app, `release/*` uses the release app, and other branches use
 the shared branch app. All targets use the `dev` GitHub Environment and its
-existing managed identity. Documentation-only pushes do not trigger CI/CD.
-A later qualifying branch push can replace the shared branch app's deployed
+existing managed identity. A later branch push can replace the shared app's deployed
 image. When a branch is merged into a release branch, the cleanup action removes
 its branch GHCR image, not the permanent Container App.
 
@@ -309,7 +287,8 @@ for those changes.
   access and do not define `E2E.Tester`.
 * Confirm infrastructure is provisioned locally for the intended environment and
   the managed identity RBAC script completes after direct Azure CLI provisioning.
-* Confirm a semantic tag creates public release artifacts without deploying Azure.
+* Confirm promotion uses the digest from the successful CI attempt, without
+  rebuilding or deploying to Azure again.
 
 ## References
 

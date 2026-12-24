@@ -221,8 +221,12 @@ function Get-UiHostedResult {
     Set-Content -LiteralPath (Join-Path $Directory 'run.log') -Value $Logs -Encoding utf8
     $Result.LogPath = Join-Path $Directory 'run.log'
     $Pages = Invoke-SkillJson @('api', '--method', 'GET', '--paginate', '--slurp', "repos/$($Context.Repository)/actions/runs/$Id/artifacts?per_page=100")
-    $Artifacts = @($Pages | ForEach-Object { $_.artifacts } | Where-Object { $_.name -eq "hosted-playwright-results-branch-$Id" -and -not $_.expired })
-    if ($Artifacts.Count -ne 1) { $Result.Reason = 'The branch Playwright artifact is missing or expired.'; return [pscustomobject]$Result }
+    $Available = @($Pages | ForEach-Object { $_.artifacts } | Where-Object { -not $_.expired })
+    $Artifacts = @($Available | Where-Object { $_.name -eq "hosted-playwright-results-branch-$Id-$($Run.run_attempt)" })
+    if ($Artifacts.Count -eq 0 -and $Run.run_attempt -eq 1) {
+        $Artifacts = @($Available | Where-Object { $_.name -eq "hosted-playwright-results-branch-$Id" })
+    }
+    if ($Artifacts.Count -ne 1) { $Result.Reason = 'The branch Playwright artifact for this attempt is missing or expired.'; return [pscustomobject]$Result }
     $null = Invoke-SkillCommand gh @('run', 'download', "$Id", '--repo', $Context.Repository, '--name', $Artifacts[0].name, '--dir', $Directory)
     $Reports = @(Get-ChildItem -LiteralPath $Directory -Filter playwright-results.json -Recurse -File)
     if ($Reports.Count -ne 1) { $Result.Reason = 'No unique Playwright JSON report exists; inspect logs/screenshots but do not claim full coverage.'; return [pscustomobject]$Result }

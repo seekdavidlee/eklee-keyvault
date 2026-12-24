@@ -6,12 +6,15 @@
     Captures the resolved review scope and content identity without publication.
 .PARAMETER Base
     Optional explicit remote base. Ambiguity returns BaseSelectionRequired.
+.PARAMETER IssueContext
+    Optional Ready result from Get-IssueContext.ps1. Uses its release base
+    and verifies the current repository and issue branch before capture.
 .PARAMETER TaskFiles
     Optional repository-relative working files in scope. All committed branch
     changes remain included; other working files are listed as exclusions.
 .PARAMETER ExpectedFingerprint
-    Optional assigned snapshot fingerprint. Requires an explicit Base and the
-    same TaskFiles selection; throws if current content or identity has changed.
+    Optional assigned snapshot fingerprint. Requires Base or IssueContext and
+    the same TaskFiles selection; throws if current content or identity changed.
 .PARAMETER OutputFile
     Optional new JSON destination outside the repository. Existing files are
     never overwritten; WhatIf captures the snapshot without writing the file.
@@ -30,7 +33,8 @@ param(
     [string[]]$TaskFiles,
     [ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedFingerprint,
     [string]$OutputFile,
-    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../../..')).Path
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../../..')).Path,
+    [pscustomobject]$IssueContext
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,10 +43,22 @@ $ErrorActionPreference = 'Stop'
 if ($MyInvocation.InvocationName -ne '.') {
     Push-Location $RepoRoot
     try {
+        $Context = Get-SkillContext
+        if ($PSBoundParameters.ContainsKey('IssueContext')) {
+            if ($IssueContext.Status -cne 'Ready' -or
+                $IssueContext.Context.Repository -cne $Context.Repository -or
+                $IssueContext.Source -cne $Context.Source -or
+                $IssueContext.Base -cnotlike 'release/*') {
+                throw 'IssueContext must be a Ready handoff for the current repository, issue branch, and release base.'
+            }
+            if ($Base -and $Base -cne $IssueContext.Base) {
+                throw 'Base does not match the release base in IssueContext.'
+            }
+            $Base = $IssueContext.Base
+        }
         if ($ExpectedFingerprint -and -not $Base) {
             throw 'ExpectedFingerprint requires the assigned snapshot Base and the same TaskFiles selection.'
         }
-        $Context = Get-SkillContext
         $Routing = Get-SkillRouting -Source $Context.Source -Base $Base
         if ($Routing.Status -eq 'BaseSelectionRequired') {
             return $Routing

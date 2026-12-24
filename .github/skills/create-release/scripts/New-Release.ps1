@@ -9,18 +9,18 @@
     Accepts either a stable semantic version or a semantic-version increment
     (major, minor, or patch). Increment requests are calculated from the highest
     existing release branch. The script completes its read-only Git and GitHub
-    preflight checks before creating a milestone, a local release/<version>
-    branch at main, and the remote branch on origin. After a successful live
-    run, the script checks out the new release branch. Release publication is
-    owned by the branch workflow.
+    preflight checks before creating a local
+    release/<version> branch at main, committing the UI package version and
+    lockfile, and pushing the branch. After a successful live run, the script
+    checks out the new release branch. Release publication is owned by the
+    branch workflow.
 
     The preflight requires local main to be reachable from origin/main, a clean
-    working tree unless -Force is supplied, and a local main checkout whenever
-    -Force is used. It also requires no matching local or remote release branch,
-    no matching GitHub milestone, and an authenticated GitHub CLI account with
-    repository write access. A live run creates the milestone and release
-    branch, pushes the branch, and checks out the new release branch. It does
-    not create tags or clean up state after a later mutation fails.
+    working tree unless -Force is supplied, npm, and a local main checkout
+    whenever -Force is used. It also requires no matching local or remote release
+    branch and an
+    authenticated GitHub CLI account with repository write access. It does not
+    create tags or clean up state after a later mutation fails.
 
     Immediately before pushing, the script checks for local changes again. With
     -Force, it includes those changes in the release branch automatically.
@@ -40,8 +40,8 @@
 
 .OUTPUTS
     PSCustomObject containing the resolved version, previous version, release
-    branch, milestone state, target commit, mutation states, local-change
-    handling, and the WhatIf and Force flags.
+    branch, target commit, mutation states, local-change handling, version
+    commit, and the WhatIf and Force flags.
 
 .NOTES
     -WhatIf performs all read-only preflight checks and reports planned
@@ -370,7 +370,9 @@ function Add-WorkingTreeChangesToReleaseBranch {
             '-p',
             $parentCommit,
             '-m',
-            "Include local changes in $ReleaseBranch"
+            "Include local changes in $ReleaseBranch",
+            '-m',
+            'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>'
         )).Output -join '').Trim()
         if ([string]::IsNullOrWhiteSpace($commit)) {
             throw 'Git did not produce a commit for the local changes.'
@@ -391,30 +393,72 @@ function Add-WorkingTreeChangesToReleaseBranch {
     }
 }
 
-function Get-GitHubMilestones {
-    [OutputType([object[]])]
+function Set-ReleaseApplicationVersion {
+    [OutputType([string])]
     param(
         [Parameter(Mandatory = $true)]
-        [ValidateNotNullOrEmpty()]
-        [string]$Repository
+        [string]$ReleaseBranch,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Version
     )
 
-    $result = Invoke-Gh -Arguments @(
-        'api',
-        '--paginate',
-        '--slurp',
-        "/repos/$Repository/milestones?state=all&per_page=100"
-    )
-    $json = $result.Output -join [Environment]::NewLine
+    $temporaryDirectory = Join-Path ([IO.Path]::GetTempPath()) "release-version-$([guid]::NewGuid().ToString('N'))"
+    $temporaryIndex = Join-Path $temporaryDirectory 'index'
+    $previousIndex = $env:GIT_INDEX_FILE
+    $files = @('package.json', 'package-lock.json')
+    $uiPath = 'Eklee.KeyVault.UI'
 
     try {
-        $pages = @($json | ConvertFrom-Json -Depth 10)
-    }
-    catch {
-        throw "GitHub returned invalid milestone data: $($_.Exception.Message)"
-    }
+        $null = New-Item -ItemType Directory -Path $temporaryDirectory
+        $env:GIT_INDEX_FILE = $temporaryIndex
+        $parentCommit = ((Invoke-Git -Arguments @('rev-parse', "$ReleaseBranch^{commit}")).Output -join '').Trim()
+        $null = Invoke-Git -Arguments @('read-tree', $parentCommit)
+        foreach ($file in $files) {
+            $content = (Invoke-Git -Arguments @('show', "${parentCommit}:${uiPath}/$file")).Output -join "`n"
+            [IO.File]::WriteAllText((Join-Path $temporaryDirectory $file), "$content`n", [Text.UTF8Encoding]::new($false))
+        }
 
-    return @($pages | ForEach-Object { $_ | ForEach-Object { $_ } })
+        $npm = if ($IsWindows) { 'npm.cmd' } else { 'npm' }
+        Push-Location $temporaryDirectory
+        try {
+            $output = @(& $npm version $Version --no-git-tag-version --ignore-scripts --allow-same-version 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                throw "npm version failed with exit code ${LASTEXITCODE}: $($output -join [Environment]::NewLine)"
+            }
+        }
+        finally {
+            Pop-Location
+        }
+
+        $package = Get-Content -LiteralPath (Join-Path $temporaryDirectory 'package.json') -Raw | ConvertFrom-Json
+        $lock = Get-Content -LiteralPath (Join-Path $temporaryDirectory 'package-lock.json') -Raw | ConvertFrom-Json -AsHashtable
+        if ($package.version -cne $Version -or $lock.version -cne $Version -or $lock.packages[''].version -cne $Version) {
+            throw 'npm did not update all application version fields.'
+        }
+
+        foreach ($file in $files) {
+            $blob = ((Invoke-Git -Arguments @('hash-object', '-w', '--no-filters', (Join-Path $temporaryDirectory $file))).Output -join '').Trim()
+            $null = Invoke-Git -Arguments @('update-index', '--add', '--cacheinfo', '100644', $blob, "$uiPath/$file")
+        }
+        $tree = ((Invoke-Git -Arguments @('write-tree')).Output -join '').Trim()
+        $commit = ((Invoke-Git -Arguments @(
+            'commit-tree', $tree, '-p', $parentCommit,
+            '-m', "chore(ui): set release version to $Version",
+            '-m', 'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>'
+        )).Output -join '').Trim()
+        $null = Invoke-Git -Arguments @('update-ref', "refs/heads/$ReleaseBranch", $commit, $parentCommit)
+        return $commit
+    }
+    finally {
+        if ([string]::IsNullOrWhiteSpace($previousIndex)) {
+            Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:GIT_INDEX_FILE = $previousIndex
+        }
+        Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Assert-GitHubRepositoryWriteAccess {
@@ -433,7 +477,7 @@ function Assert-GitHubRepositoryWriteAccess {
     $hasWriteAccess = ($result.Output -join '').Trim()
 
     if ($hasWriteAccess -cne 'true') {
-        throw "The authenticated GitHub account does not have write access to '$Repository'. Authenticate gh with an account that can create milestones before preparing a release."
+        throw "The authenticated GitHub account does not have write access to '$Repository'."
     }
 }
 
@@ -459,7 +503,11 @@ function Invoke-ReleasePreparation {
         throw 'Git is required to create and push a release branch.'
     }
     if ($null -eq (Get-Command -Name gh -ErrorAction SilentlyContinue)) {
-        throw 'GitHub CLI (gh) is required to query and create release milestones.'
+        throw 'GitHub CLI (gh) is required to verify repository write access.'
+    }
+    $npm = if ($IsWindows) { 'npm.cmd' } else { 'npm' }
+    if ($null -eq (Get-Command -Name $npm -ErrorAction SilentlyContinue)) {
+        throw 'npm is required to set the application release version.'
     }
 
     Push-Location $resolvedRepoRoot
@@ -521,37 +569,12 @@ function Invoke-ReleasePreparation {
         }
         Assert-GitHubRepositoryWriteAccess -Repository $repository
 
-        $matchingMilestones = @(Get-GitHubMilestones -Repository $repository | Where-Object { $_.title -ceq $releaseVersion })
-        if ($matchingMilestones.Count -gt 0) {
-            $milestoneStates = ($matchingMilestones | ForEach-Object { $_.state }) -join ', '
-            throw "GitHub milestone '$releaseVersion' already exists ($milestoneStates). Resolve the existing milestone before preparing this release. No release branch was created or pushed."
-        }
-
-        $milestoneCreated = $false
-        if ($matchingMilestones.Count -eq 0) {
-            $createMilestoneApproved = $PSCmdlet.ShouldProcess(
-                "$repository milestone $releaseVersion",
-                'Create GitHub milestone'
-            )
-            Assert-MutationApproved -Approved $createMilestoneApproved -IsWhatIf $WhatIfPreference -Action 'creating the GitHub milestone'
-            if ($createMilestoneApproved) {
-                $null = Invoke-Gh -Arguments @(
-                    'api',
-                    '--method',
-                    'POST',
-                    "/repos/$repository/milestones",
-                    '-f',
-                    "title=$releaseVersion"
-                )
-                $milestoneCreated = $true
-            }
-        }
-
         $targetCommit = ((Invoke-Git -Arguments @('rev-parse', 'main^{commit}')).Output -join '').Trim()
         $branchCreated = $false
         $localChangesDetected = $false
         $localChangesIncluded = $false
         $localChangesCommit = $null
+        $versionCommit = $null
         $branchPushed = $false
         $branchCheckedOut = $false
 
@@ -583,6 +606,20 @@ function Invoke-ReleasePreparation {
             }
             else {
                 throw "Local changes were detected before pushing '$releaseBranch'. Use -Force to include them in the release branch."
+            }
+        }
+
+        $versionApproved = $PSCmdlet.ShouldProcess(
+            "$releaseBranch application version $releaseVersion",
+            'Commit UI package version and npm lockfile'
+        )
+        Assert-MutationApproved -Approved $versionApproved -IsWhatIf $WhatIfPreference -Action 'committing the application version'
+        if ($versionApproved) {
+            try {
+                $versionCommit = Set-ReleaseApplicationVersion -ReleaseBranch $releaseBranch -Version $releaseVersion
+            }
+            catch {
+                throw "Updating the application version in '$releaseBranch' failed. Resolve the failure manually; no push was attempted. $($_.Exception.Message)"
             }
         }
 
@@ -623,30 +660,17 @@ function Invoke-ReleasePreparation {
             }
         }
 
-        $milestoneState = if ($matchingMilestones.Count -gt 0) {
-            ($matchingMilestones | ForEach-Object { $_.state }) -join ', '
-        }
-        elseif ($milestoneCreated) {
-            'created'
-        }
-        else {
-            'not-created'
-        }
-
         return [pscustomobject]@{
             PreviousVersion = $release.PreviousVersion
             Version = $release.Version
             Request = $release.Request
             ReleaseBranch = $releaseBranch
-            Milestone = $releaseVersion
-            MilestoneState = $milestoneState
-            MilestoneExists = ($matchingMilestones.Count -gt 0) -or $milestoneCreated
-            MilestoneCreated = $milestoneCreated
             TargetCommit = $targetCommit
             BranchCreated = $branchCreated
             LocalChangesDetected = $localChangesDetected
             LocalChangesIncluded = $localChangesIncluded
             LocalChangesCommit = $localChangesCommit
+            VersionCommit = $versionCommit
             BranchPushed = $branchPushed
             BranchCheckedOut = $branchCheckedOut
             WhatIf = [bool]$WhatIfPreference

@@ -3,20 +3,17 @@
 
 <#
 .SYNOPSIS
-    Creates a labeled GitHub issue associated with an open milestone.
+    Creates a labeled GitHub issue.
 
 .DESCRIPTION
-    Validates a detailed requirements file, a requested issue-type label, and
-    open milestones before using the GitHub CLI to create one issue. A sole
-    open milestone is selected automatically. If several are open without an
-    explicit selection, the script returns their titles without creating an
-    issue. Use -WhatIf to run every read-only preflight without mutation.
+    Validates requirements and the requested issue-type label before creating
+    one issue. Use -WhatIf to run every read-only preflight without mutation.
 
 .PARAMETER Title
     Descriptive title for the new issue.
 
-    .PARAMETER IssueType
-        The repository label to apply: feature, enhancement, bug, or documentation.
+.PARAMETER IssueType
+    The repository label to apply: feature, enhancement, bug, or documentation.
 
 .PARAMETER RequirementsFile
     Path to a non-empty Markdown file containing the detailed issue body.
@@ -24,10 +21,6 @@
 .PARAMETER Requirements
     Markdown body supplied directly instead of a file. The script creates and
     removes its temporary body file, including on preview or failure.
-
-.PARAMETER Milestone
-    Exact title of an open milestone. Required only when multiple milestones
-    are open.
 
 .PARAMETER Repository
     Optional GitHub repository in owner/name format. Defaults to the current
@@ -42,7 +35,7 @@
 
 .NOTES
     Requires an authenticated GitHub CLI account with issue-write access for a
-    live run. The script does not create labels or milestones.
+    live run. The script does not create labels.
 #>
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High', DefaultParameterSetName = 'File')]
 param(
@@ -61,10 +54,6 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Content')]
     [ValidateNotNullOrEmpty()]
     [string]$Requirements,
-
-    [Parameter()]
-    [ValidateNotNullOrEmpty()]
-    [string]$Milestone,
 
     [Parameter()]
     [ValidatePattern('^[^/\s]+/[^/\s]+$')]
@@ -132,26 +121,18 @@ function Get-CanonicalRepository {
     return $CanonicalRepository
 }
 
-function Get-RepositoryCollection {
+function Get-RepositoryLabels {
     <#
     .SYNOPSIS
-        Reads a paginated GitHub REST collection for one repository.
+        Reads all label pages for one repository.
     #>
     [OutputType([hashtable[]])]
     param(
         [Parameter(Mandatory = $true)]
-        [string]$Repository,
-
-        [Parameter(Mandatory = $true)]
-        [ValidateSet('labels', 'milestones')]
-        [string]$Collection
+        [string]$Repository
     )
 
-    $Endpoint = "repos/$Repository/${Collection}?per_page=100"
-    if ($Collection -eq 'milestones') {
-        $Endpoint += '&state=open'
-    }
-
+    $Endpoint = "repos/$Repository/labels?per_page=100"
     $Result = Invoke-Gh -Arguments @('api', '--method', 'GET', '--paginate', '--slurp', $Endpoint)
     $Pages = ($Result.Output -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable
 
@@ -166,7 +147,7 @@ function Get-IssueResult {
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory = $true)]
-        [ValidateSet('MilestoneSelectionRequired', 'Preview', 'Created')]
+        [ValidateSet('Preview', 'Created')]
         [string]$Status,
 
         [Parameter(Mandatory = $true)]
@@ -175,13 +156,6 @@ function Get-IssueResult {
         [Parameter(Mandatory = $true)]
         [ValidateSet('feature', 'enhancement', 'bug', 'documentation', IgnoreCase = $false)]
         [string]$IssueType,
-
-        [Parameter(Mandatory = $true)]
-        [string[]]$OpenMilestones,
-
-        [Parameter()]
-        [AllowNull()]
-        [string]$Milestone,
 
         [Parameter(Mandatory = $true)]
         [string]$RequirementsFile,
@@ -195,8 +169,6 @@ function Get-IssueResult {
         Status           = $Status
         Repository       = $Repository
         IssueType        = $IssueType
-        OpenMilestones   = $OpenMilestones
-        Milestone        = $Milestone
         RequirementsFile = $RequirementsFile
         IssueUrl         = $IssueUrl
     }
@@ -221,9 +193,6 @@ function Invoke-GitHubIssueCreation {
         [string]$RequirementsFile,
 
         [Parameter()]
-        [string]$Milestone,
-
-        [Parameter()]
         [string]$Repository
     )
 
@@ -245,50 +214,24 @@ function Invoke-GitHubIssueCreation {
     }
 
     $CanonicalRepository = Get-CanonicalRepository -Repository $Repository
-    $Labels = Get-RepositoryCollection -Repository $CanonicalRepository -Collection 'labels'
+    $Labels = Get-RepositoryLabels -Repository $CanonicalRepository
     if ($IssueType -cnotin $Labels.name) {
         $AvailableLabels = @($Labels.name | Sort-Object) -join ', '
         throw "The '$IssueType' label does not exist in '$CanonicalRepository'. Available labels: $AvailableLabels"
     }
 
-    $OpenMilestones = Get-RepositoryCollection -Repository $CanonicalRepository -Collection 'milestones'
-    $OpenMilestoneTitles = @($OpenMilestones.title | Sort-Object -Unique)
-    if ($OpenMilestoneTitles.Count -eq 0) {
-        throw "No open milestones exist in '$CanonicalRepository'. Create or reopen a milestone before creating the issue."
-    }
-
-    if ([string]::IsNullOrWhiteSpace($Milestone)) {
-        if ($OpenMilestoneTitles.Count -gt 1) {
-            return Get-IssueResult -Status 'MilestoneSelectionRequired' -Repository $CanonicalRepository `
-                -IssueType $IssueType -OpenMilestones $OpenMilestoneTitles -Milestone $null `
-                -RequirementsFile $ResolvedRequirementsFile -IssueUrl $null
-        }
-
-        $ResolvedMilestone = $OpenMilestoneTitles[0]
-    }
-    else {
-        $ResolvedMilestone = $OpenMilestoneTitles | Where-Object { $_ -ceq $Milestone } | Select-Object -First 1
-        if ([string]::IsNullOrWhiteSpace($ResolvedMilestone)) {
-            $AvailableMilestones = $OpenMilestoneTitles -join ', '
-            throw "Milestone '$Milestone' is not open in '$CanonicalRepository'. Open milestones: $AvailableMilestones"
-        }
-    }
-
-    if (-not $PSCmdlet.ShouldProcess("$CanonicalRepository issue", "Create '$Title' in milestone '$ResolvedMilestone'")) {
+    if (-not $PSCmdlet.ShouldProcess("$CanonicalRepository issue", "Create '$Title'")) {
         return Get-IssueResult -Status 'Preview' -Repository $CanonicalRepository -IssueType $IssueType `
-            -OpenMilestones $OpenMilestoneTitles -Milestone $ResolvedMilestone `
             -RequirementsFile $ResolvedRequirementsFile -IssueUrl $null
     }
 
     $CreateResult = Invoke-Gh -Arguments @(
         'issue', 'create', '--repo', $CanonicalRepository, '--title', $Title,
-        '--body-file', $ResolvedRequirementsFile, '--label', $IssueType,
-        '--milestone', $ResolvedMilestone
+        '--body-file', $ResolvedRequirementsFile, '--label', $IssueType
     )
     $IssueUrl = ($CreateResult.Output | Select-Object -Last 1).ToString().Trim()
 
     return Get-IssueResult -Status 'Created' -Repository $CanonicalRepository -IssueType $IssueType `
-        -OpenMilestones $OpenMilestoneTitles -Milestone $ResolvedMilestone `
         -RequirementsFile $ResolvedRequirementsFile -IssueUrl $IssueUrl
 }
 
@@ -306,7 +249,7 @@ if (-not $NoMain -and $MyInvocation.InvocationName -notin @('.', '')) {
             $BodyFile = $TemporaryBody
         }
         $Result = Invoke-GitHubIssueCreation -Title $Title -IssueType $IssueType `
-            -RequirementsFile $BodyFile -Milestone $Milestone `
+            -RequirementsFile $BodyFile `
             -Repository $Repository -WhatIf:$WhatIfPreference
         if ($TemporaryBody) {
             $Result.RequirementsFile = $null

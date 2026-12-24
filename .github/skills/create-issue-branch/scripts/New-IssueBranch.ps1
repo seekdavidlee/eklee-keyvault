@@ -22,15 +22,15 @@
     Recorded Created result required for Resume. Verifies repository, issue,
     source, release base, and starting-commit ancestry without switching branches.
 .PARAMETER Action
-    Resolve (default), Create, or Resume. Create and Resume ensure a milestone;
-    only Create switches branches.
+    Resolve (default), Create, or Resume. Only Create switches branches.
 .PARAMETER Repository
     Optional owner/name, verified against the checkout.
 .PARAMETER RepoRoot
     Repository checkout; defaults to this script's repository.
 .OUTPUTS
-    Resolved, BaseSelectionRequired, Preview, Created, or Resumed, with issue, source,
-    release base, and the exact release commit used as the starting point.
+    ExistingBranchFound with matching branch names, BaseSelectionRequired with
+    release candidates, or Resolved, Preview, Created, or Resumed with the
+    proposed or verified branch handoff.
 .EXAMPLE
     ./New-IssueBranch.ps1 -Issue 60 -Type feature
 .EXAMPLE
@@ -93,26 +93,28 @@ if ($MyInvocation.InvocationName -ne '.') {
             catch {
                 throw "Recorded starting SHA is not a verified ancestor of HEAD: $($_.Exception.Message)"
             }
-            $Milestone = & (Join-Path $PSScriptRoot 'Set-IssueMilestone.ps1') `
-                -Issue $Issue -Base $CreationEvidence.Base `
-                -Repository $Context.Repository -RepoRoot $RepoRoot
-            if ($Milestone.Status -eq 'Resolved') {
-                if ($PSCmdlet.ShouldProcess($InputContext.Issue.url, 'Assign the missing release milestone before resuming')) {
-                    $Milestone = & (Join-Path $PSScriptRoot 'Set-IssueMilestone.ps1') `
-                        -Issue $Issue -Base $CreationEvidence.Base -Action Ensure `
-                        -Repository $Context.Repository -RepoRoot $RepoRoot -Confirm:$false
-                }
-                else { $Milestone.Status = 'Preview' }
-            }
-            $Status = if ($Milestone.Status -eq 'Preview') { 'Preview' } else { 'Resumed' }
             return [pscustomobject]@{
-                Status = $Status; Context = $Context; Issue = $InputContext.Issue
+                Status = 'Resumed'; Context = $Context; Issue = $InputContext.Issue
                 Source = $Context.Source; Slug = $CreationEvidence.Slug
                 Base = $CreationEvidence.Base; BaseSha = $CreationEvidence.BaseSha; Routing = $Routing
-                Milestone = $Milestone
             }
         }
         if ($CreationEvidence) { throw 'CreationEvidence is only supported with Action Resume.' }
+        $LocalBranches = Invoke-SkillCommand git @('for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/')
+        $OriginHeads = Invoke-SkillCommand git @('ls-remote', '--heads', 'origin')
+        $OriginBranches = ($OriginHeads -split "`n") -creplace '^.+\trefs/heads/', ''
+        $ExistingBranches = @(($LocalBranches -split "`n") + $OriginBranches |
+            Where-Object {
+                $_ -cmatch "/$($InputContext.Issue.number)(?:-|$)" -and
+                (Get-SkillCommitIssue -Source $_) -eq $InputContext.Issue.number
+            } |
+            Sort-Object -CaseSensitive -Unique)
+        if ($ExistingBranches.Count) {
+            return [pscustomobject]@{
+                Status = 'ExistingBranchFound'; Branches = $ExistingBranches
+                Context = $InputContext.Context; Issue = $InputContext.Issue
+            }
+        }
         if (-not $Slug) {
             $Slug = [regex]::Replace($InputContext.Issue.title.ToLowerInvariant(), '[^a-z0-9]+', '-').Trim('-')
         }
@@ -133,28 +135,14 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($ExpectedBaseSha -and $ExpectedBaseSha -cne $BaseSha) {
             throw 'The release tip changed after resolution. Resolve again and verify the new starting SHA before retrying.'
         }
-        $Existing = @((Invoke-SkillCommand git @(
-            'for-each-ref', '--format=%(refname)', "refs/heads/$Source", "refs/remotes/origin/$Source"
-        )) -split "`n")
-        if ($Existing -contains "refs/heads/$Source" -or $Existing -contains "refs/remotes/origin/$Source") {
-            throw "Branch $Source already exists locally or on origin. Select another Slug or explicitly resume the existing work."
-        }
         $Context = Get-SkillContext -Repository $Repository
-        $Milestone = & (Join-Path $PSScriptRoot 'Set-IssueMilestone.ps1') `
-            -Issue $Issue -Base $Routing.Base -Repository $Context.Repository -RepoRoot $RepoRoot
         $Status = 'Resolved'
         if ($Action -eq 'Create') {
             if (-not [string]::IsNullOrWhiteSpace($Context.Worktree)) {
                 throw 'Branch creation requires a clean worktree. Preserve existing changes and retry; do not stash or reset automatically.'
             }
             $Status = 'Preview'
-            if ($PSCmdlet.ShouldProcess($Source, "Ensure the issue milestone and create branch from $($Routing.Base) at $BaseSha")) {
-                $Milestone = & (Join-Path $PSScriptRoot 'Set-IssueMilestone.ps1') `
-                    -Issue $Issue -Base $Routing.Base -Action Ensure `
-                    -Repository $Context.Repository -RepoRoot $RepoRoot -Confirm:$false
-                if ($Milestone.Status -notin @('AlreadyAssigned', 'Assigned')) {
-                    throw 'Milestone assignment is required before creating the issue branch.'
-                }
+            if ($PSCmdlet.ShouldProcess($Source, "Create branch from $($Routing.Base) at $BaseSha")) {
                 $null = Invoke-SkillCommand git @('switch', '--create', $Source, '--no-track', $BaseSha)
                 $Context = Get-SkillContext -Repository $Repository
                 if ($Context.Source -cne $Source -or $Context.Head -cne $BaseSha) {
@@ -166,7 +154,6 @@ if ($MyInvocation.InvocationName -ne '.') {
         [pscustomobject]@{
             Status = $Status; Context = $Context; Issue = $InputContext.Issue
             Source = $Source; Slug = $Slug; Base = $Routing.Base; BaseSha = $BaseSha; Routing = $Routing
-            Milestone = $Milestone
         }
     }
     finally {
